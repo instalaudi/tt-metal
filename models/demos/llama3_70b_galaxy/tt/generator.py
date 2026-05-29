@@ -24,8 +24,80 @@ from models.common.llama_models import (
 )
 
 from models.common.sampling import SamplingParams, format_sampling_params
+from models.common.sampling._utils import (
+    compact_debug_list as _compact_debug_list,
+    is_llama33_70b_model,
+    log_sampling_debug as _log_sampling_debug,
+)
 from models.common.warmup import WarmupForwardMixin
 from models.demos.llama3_70b_galaxy.tt.model_config import SDPA_CHUNK_ALIGN
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, torch.Tensor):
+        return value.reshape(-1).tolist()
+    if isinstance(value, tuple):
+        return list(value)
+    return value if isinstance(value, list) else [value]
+
+
+def _tensor_debug_summary(value):
+    if value is None:
+        return None
+    if isinstance(value, torch.Tensor):
+        summary = {"shape": list(value.shape), "dtype": str(value.dtype)}
+        if value.numel() <= 64:
+            summary["values"] = value.reshape(-1).tolist()
+        else:
+            summary["head"] = value.reshape(-1)[:8].tolist()
+        return summary
+    return value
+
+
+def _sampling_params_debug_summary(params):
+    if params is None:
+        return None
+    fields_to_log = (
+        "temperature",
+        "top_k",
+        "top_p",
+        "presence_penalty",
+        "frequency_penalty",
+        "repetition_penalty",
+        "seed",
+        "enable_log_probs",
+        "num_logprobs",
+    )
+    return {name: _compact_debug_list(getattr(params, name, None)) for name in fields_to_log if hasattr(params, name)}
+
+
+def _slot_remap_debug_summary(slot_remap, max_items=12):
+    if slot_remap is None:
+        return None
+    values = _as_list(slot_remap)
+    moves = [(idx, int(old)) for idx, old in enumerate(values) if int(old) != idx]
+    if len(moves) <= max_items:
+        return moves
+    half = max(1, max_items // 2)
+    return {"len": len(moves), "head": moves[:half], "tail": moves[-half:]}
+
+
+def _seed_manager_debug_summary(seed_manager, slots=None):
+    if seed_manager is None:
+        return None
+    if slots is None:
+        slots = range(seed_manager.max_batch_size)
+    summary = []
+    for slot in slots:
+        slot = int(slot)
+        if slot < 0 or slot >= seed_manager.max_batch_size:
+            continue
+        seed = seed_manager.seeds[slot]
+        if seed is not None:
+            summary.append((slot, seed))
+    return _compact_debug_list(summary)
 
 
 def get_prefill_warmup_sequence_lengths(max_seq_len: int) -> list[int]:
@@ -146,6 +218,7 @@ class Generator(WarmupForwardMixin):
             self.model_args = self.model_args[0]
         if isinstance(self.model, List):
             self.model = self.model[0]
+        self._sampling_debug_enabled = is_llama33_70b_model(self.model_args)
         self.tokenizer = self.model_args.tokenizer
         self.trace_id_prefill = defaultdict(lambda: None)
         self.trace_inputs_prefill = defaultdict(lambda: None)
@@ -440,6 +513,25 @@ class Generator(WarmupForwardMixin):
             and 128 in prefill_seq_lens
             and len(set(prefill_seq_lens)) > 1
         )
+        _log_sampling_debug(
+            self._sampling_debug_enabled,
+            "Galaxy prefill plan",
+            batch=batch,
+            batch_seq_len=batch_seq_len,
+            empty_slots=_compact_debug_list(empty_slots),
+            prompt_lens=_compact_debug_list(prompt_lens),
+            start_pos=_compact_debug_list(start_pos),
+            num_cached_tokens=_compact_debug_list(num_cached_tokens_list),
+            prefill_seq_lens=_compact_debug_list(prefill_seq_lens),
+            return_logits=return_logits,
+            save_logits_to_host=save_logits_to_host,
+            do_device_sampling=do_device_sampling,
+            use_batched_prefill=use_batched_prefill,
+            group_mixed_128_prefill=group_mixed_128_prefill,
+            tokens=_tensor_debug_summary(tokens),
+            page_table=_tensor_debug_summary(page_table),
+            sampling_params=_sampling_params_debug_summary(sampling_params),
+        )
 
         prefill_work_items = []
         if use_batched_prefill:
@@ -465,6 +557,19 @@ class Generator(WarmupForwardMixin):
             prefill_work_items.extend(
                 (False, [request_idx], [empty_slots[request_idx]]) for request_idx in range(batch)
             )
+        _log_sampling_debug(
+            self._sampling_debug_enabled,
+            "Galaxy prefill work items",
+            num_items=len(prefill_work_items),
+            items=[
+                {
+                    "batched": work_use_batched,
+                    "request_indices": request_indices,
+                    "request_slots": request_slots,
+                }
+                for work_use_batched, request_indices, request_slots in prefill_work_items
+            ],
+        )
 
         for work_use_batched_prefill, request_indices, request_slots in prefill_work_items:
             request_idx = request_indices[0]
@@ -613,6 +718,15 @@ class Generator(WarmupForwardMixin):
 
             # Use batched list for batched prefill, persistent buffer for non-batched
             logits_source = self.tt_logits_accumulated_batched if use_batched_prefill else self.tt_logits_accumulated
+            _log_sampling_debug(
+                self._sampling_debug_enabled,
+                "Galaxy prefill sampling start",
+                max_batch=max_batch,
+                empty_slots=_compact_debug_list(empty_slots),
+                use_batched_prefill=use_batched_prefill,
+                logits_source_len=len(logits_source),
+                sampling_params=_sampling_params_debug_summary(sampling_params),
+            )
 
             # Concatenate along slot dimension -> [1, 1, 1[32], vocab_shard]
             tt_logits_batch = ttnn.concat(logits_source, dim=2)
@@ -676,6 +790,13 @@ class Generator(WarmupForwardMixin):
             # sampled_tokens has 32 entries ordered by slot.
             sampled_tensor = sampled_tokens[0, 0, 0, :]  # Shape: [32]
             output_toks = sampled_tensor[empty_slots]
+            _log_sampling_debug(
+                self._sampling_debug_enabled,
+                "Galaxy prefill sampled",
+                sampled_slots=_compact_debug_list(empty_slots),
+                sampled_by_slot=_compact_debug_list(sampled_tensor.tolist()),
+                output_toks=_tensor_debug_summary(output_toks),
+            )
 
             if tt_log_probs is not None:
                 tt_lp = tt_log_probs
@@ -691,6 +812,9 @@ class Generator(WarmupForwardMixin):
             return tt_out_logits_all_users
 
         logger.info(f"Finished prefill for all users up to {batch_seq_len} tokens.")
+        _log_sampling_debug(
+            self._sampling_debug_enabled, "Galaxy prefill complete", output_toks=_tensor_debug_summary(output_toks)
+        )
         if prefill_log_probs is not None:
             return output_toks, prefill_log_probs
         return output_toks
@@ -1092,9 +1216,11 @@ class Generator(WarmupForwardMixin):
         if getattr(self, "_disable_decode_tracing", False):
             enable_trace = False
 
+        reset_reasons = []
         if sampling_params is None:
             return_logits = True
             reset_inputs = True  # We didn't sample on device, so we need to load inputs.
+            reset_reasons.append("host_sampling")
         else:
             return_logits = False
 
@@ -1105,12 +1231,14 @@ class Generator(WarmupForwardMixin):
         self._prev_sampling_on_device = sampling_on_device
         if prev_sampling_on_device is not None and prev_sampling_on_device != sampling_on_device:
             reset_inputs = True
+            reset_reasons.append("sampling_mode_changed")
         if self.prev_page_table is None:
             self.prev_page_table = (
                 page_table.clone()
             )  # Make sure we reference a fresh page table, in case it has changed
         if torch.any(self.prev_page_table != page_table).item():
             reset_inputs = True  # doesn't this do what reset_batch does?
+            reset_reasons.append("page_table_changed")
             self.prev_page_table = (
                 page_table.clone()
             )  # Make sure we reference a fresh page table, in case it has changed
@@ -1118,6 +1246,7 @@ class Generator(WarmupForwardMixin):
         if self.model.is_decode_setup is False:
             self.model.switch_mode("decode")
             reset_inputs = True  # Last step wasn't decode, so we definitely need to load inputs.
+            reset_reasons.append("mode_switch_to_decode")
 
         kv_cache = kv_cache[0]
         decode_kwargs = {
@@ -1132,8 +1261,39 @@ class Generator(WarmupForwardMixin):
         if slot_remap is not None:
             sm_bs = self.model.sampling.seed_manager.max_batch_size
             rank_remap = slot_remap[0:sm_bs]
+            _log_sampling_debug(
+                self._sampling_debug_enabled,
+                "Galaxy decode slot remap",
+                slot_remap=_slot_remap_debug_summary(rank_remap),
+                seed_state_before=_seed_manager_debug_summary(self.model.sampling.seed_manager),
+            )
             self.model.sampling.seed_manager.apply_slot_remap(rank_remap)
+            _log_sampling_debug(
+                self._sampling_debug_enabled,
+                "Galaxy decode slot remap applied",
+                seed_state_after=_seed_manager_debug_summary(self.model.sampling.seed_manager),
+            )
+        active_slots = None
+        if start_pos is not None:
+            active_slots = [
+                idx for idx, pos in enumerate(torch.as_tensor(start_pos).reshape(-1).tolist()) if int(pos) >= 0
+            ]
         self.model.sampling.seed_manager.get_new_values()
+        _log_sampling_debug(
+            self._sampling_debug_enabled,
+            "Galaxy decode plan",
+            reset_inputs=reset_inputs,
+            reset_batch=reset_batch,
+            reset_reasons=reset_reasons,
+            return_logits=return_logits,
+            sampling_on_device=sampling_on_device,
+            active_slots=_compact_debug_list(active_slots),
+            start_pos=_compact_debug_list(start_pos),
+            tokens=_tensor_debug_summary(tokens),
+            page_table=_tensor_debug_summary(page_table),
+            sampling_params=_sampling_params_debug_summary(sampling_params),
+            seed_state=_seed_manager_debug_summary(self.model.sampling.seed_manager, active_slots),
+        )
         if reset_inputs and sampling_params is not None:
             # If we have new inputs, we need to set up the sampling module again
             sampling_params = format_sampling_params(sampling_params, self.model_args.max_batch_size)
@@ -1143,6 +1303,13 @@ class Generator(WarmupForwardMixin):
             if reset_batch:
                 sampling_module.reset_prompt_tokens(prompt_tokens)
                 sampling_module.reset_output_state(output_tokens)
+            _log_sampling_debug(
+                self._sampling_debug_enabled,
+                "Galaxy decode sampling params reset",
+                sampling_params=_sampling_params_debug_summary(sampling_params),
+                prompt_tokens=_tensor_debug_summary(prompt_tokens),
+                output_tokens=_tensor_debug_summary(output_tokens),
+            )
 
         if tt_out_logits_saved is not None:
             decode_kwargs["tt_out_logits_saved"] = tt_out_logits_saved
