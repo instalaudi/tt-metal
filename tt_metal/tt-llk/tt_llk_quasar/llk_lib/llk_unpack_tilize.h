@@ -12,15 +12,15 @@
 using namespace ckernel;
 
 /**
- * @brief MOP configuration for upk tilize for full 32x32 tiles using the fused HW instruction
- * @details Sets up MOP for unpacking and tilizing block_ct_dim tiles per invocation,
- * works for SRCA/B/S and DEST
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_S
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
+ * @brief Builds the MOP for unpack tilize of full 32x32 tiles using the fused HW instruction.
+ *
+ * Unpacks and tilizes block_ct_dim tiles per invocation; works for SrcA/B and DEST.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
  * @param buf_desc_id: The buffer descriptor ID where the buffer information is
- * stored in the buffer descriptor table, values = 0 - 16
- * @param block_ct_dim: Number of tiles unpacked per MOP invocation (MOP inner loop length)
+ *        stored in the buffer descriptor table, values = 0 - 16
+ * @param block_ct_dim: Number of tiles unpacked per MOP invocation (MOP inner loop length).
  */
 template <std::uint32_t UNP_SEL, bool IS_32b_DEST_EN>
 inline void _llk_unpack_tilize_mop_config_(const std::uint32_t buf_desc_id, const std::uint32_t block_ct_dim)
@@ -62,15 +62,21 @@ inline void _llk_unpack_tilize_mop_config_(const std::uint32_t buf_desc_id, cons
 }
 
 /**
- * @brief Initialized unpacker to unpack tilize a single operand by full 32x32 tiles
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
- * @tparam C_DIM_FACES: number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile
+ * @brief Initializes the unpacker to unpack-tilize a single operand by full 32x32 tiles.
+ *
+ * Packs the UNPACK_TILIZE stride fields into a single struct for a direct 32-bit cfg write, then
+ * programs the MOP.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
+ * @tparam C_DIM_FACES: Number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile.
  * @param buf_desc_id: The buffer descriptor ID where the buffer information is
- * stored in the buffer descriptor table, values = 0 - 16
- * @param full_ct_dim: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet
- * @param block_ct_dim: Number of tiles unpacked per MOP invocation (MOP inner loop length)
+ *        stored in the buffer descriptor table, values = 0 - 16
+ * @param full_ct_dim: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet.
+ * @param block_ct_dim: Number of tiles unpacked per MOP invocation (MOP inner loop length).
+ * @pre On the math thread, pair with @ref _llk_math_eltwise_unary_datacopy_init_ (T1; tilize moves the tilized SrcA tile to dest); on the pack thread, pair with
+ *      @ref _llk_pack_init_ (T2).
+ * @post @ref _llk_unpack_tilize_ is the matching execute call on this thread.
  */
 template <std::uint32_t UNP_SEL, bool IS_32b_DEST_EN, std::uint32_t C_DIM_FACES>
 inline void _llk_unpack_tilize_init_(const std::uint32_t buf_desc_id, const std::uint32_t full_ct_dim, const std::uint32_t block_ct_dim)
@@ -99,10 +105,11 @@ inline void _llk_unpack_tilize_init_(const std::uint32_t buf_desc_id, const std:
 }
 
 /**
- * @brief Unpacks a single full 32x32 tile, works for UNP_A, UNP_B, UNP_DEST
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @param l1_tile_idx: Index into the L1 buffer for a tile
+ * @brief Unpacks and tilizes a single full 32x32 tile; works for UNP_A, UNP_B, UNP_DEST.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @param l1_tile_idx: Index into the L1 buffer for a tile.
+ * @pre @ref _llk_unpack_tilize_init_ must be called first to program the MOP.
  */
 template <std::uint32_t UNP_SEL>
 inline void _llk_unpack_tilize_(const std::uint32_t l1_tile_idx)
@@ -124,11 +131,13 @@ inline void _llk_unpack_tilize_(const std::uint32_t l1_tile_idx)
 }
 
 /**
- * @brief MOP configuration for batched tilize directly into DEST register
- * @details Sets up a single-instruction MOP: UNPACR_TILIZE with Dst_Z_Cntr_inc=1.
- *          UNPACR_TILIZE for UNP_DEST uses its internal Z counter for DEST addressing.
- *          DST_Z_STRIDE must be set to NUM_FACES so each Z increment advances by one full tile.
- * @tparam BLOCK_CT_DIM: Number of tiles per row to process in one MOP invocation
+ * @brief Builds the MOP for batched tilize directly into the DEST register.
+ *
+ * Sets up a single-instruction MOP: UNPACR_TILIZE with Dst_Z_Cntr_inc=1. UNPACR_TILIZE for UNP_DEST
+ * uses its internal Z counter for DEST addressing. DST_Z_STRIDE must be set to NUM_FACES so each Z
+ * increment advances by one full tile.
+ *
+ * @tparam BLOCK_CT_DIM: Number of tiles per row to process in one MOP invocation.
  * @param buf_desc_id: The buffer descriptor ID, values = 0 - 16
  */
 template <std::uint32_t BLOCK_CT_DIM>
@@ -152,17 +161,20 @@ inline void _llk_unpack_tilize_block_mop_config_(const std::uint32_t buf_desc_id
 }
 
 /**
- * @brief Initialize unpacker for batched tilize directly into DEST register
- * @details Configures UNP_A (shared with UNP_DEST) stride registers and programs the block MOP.
- *          DST_Z_STRIDE is set to NUM_FACES so each UNPACR_TILIZE Z increment advances by one
- *          full tile in DEST (instead of 1 face as in the single-tile path).
- * @tparam FULL_CT_DIM: Number of tiles in a full row of the input tensor
- * @tparam BLOCK_CT_DIM: Number of tiles per row to process in one MOP invocation
- * @tparam C_DIM_FACES: Number of face columns per tile (2 for standard 32x32 tiles)
- * @tparam NUM_FACES: Number of faces per tile (4 for 32x32 tiles)
+ * @brief Initializes the unpacker for batched tilize directly into the DEST register.
+ *
+ * Configures UNP_A (shared with UNP_DEST) stride registers and programs the block MOP. DST_Z_STRIDE
+ * is set to NUM_FACES so each UNPACR_TILIZE Z increment advances by one full tile in DEST (instead of
+ * 1 face as in the single-tile path).
+ *
+ * @tparam FULL_CT_DIM: Number of tiles in a full row of the input tensor.
+ * @tparam BLOCK_CT_DIM: Number of tiles per row to process in one MOP invocation.
+ * @tparam C_DIM_FACES: Number of face columns per tile (2 for standard 32x32 tiles).
+ * @tparam NUM_FACES: Number of faces per tile (4 for 32x32 tiles).
  * @param buf_desc_id: The buffer descriptor ID, values = 0 - 16
  * @pre Caller must ensure BLOCK_RT_DIM * BLOCK_CT_DIM <= dest_size_in_tiles, since all tiles
  *      in the block are accumulated in DEST across rows before a single section_done is issued.
+ * @post @ref _llk_unpack_tilize_block_ is the matching execute call on this thread.
  */
 template <std::uint32_t FULL_CT_DIM, std::uint32_t BLOCK_CT_DIM, std::uint32_t C_DIM_FACES, std::uint32_t NUM_FACES>
 inline void _llk_unpack_tilize_block_init_(const std::uint32_t buf_desc_id)
@@ -182,13 +194,16 @@ inline void _llk_unpack_tilize_block_init_(const std::uint32_t buf_desc_id)
 }
 
 /**
- * @brief Execute batched tilize of one row of tiles directly into DEST register
- * @details Sets L1 source and DEST counters once, then runs the MOP which processes
- *          BLOCK_CT_DIM tiles.  The MOP auto-advances both source (via Src_Z_Cntr_inc)
- *          and dest (via Dst_Z_Cntr_inc with DST_Z_STRIDE=NUM_FACES).
- *          Call once per tile row: call _llk_unpack_dest_dvalid_section_done_() after all rows.
- * @param l1_face_idx: Face-level index into the L1 buffer for the start of this tile row
- * @param dest_tile_idx: Tile index within DEST for the first tile of this row
+ * @brief Executes batched tilize of one row of tiles directly into the DEST register.
+ *
+ * Sets the L1 source and DEST counters once, then runs the MOP which processes BLOCK_CT_DIM tiles.
+ * The MOP auto-advances both source (via Src_Z_Cntr_inc) and dest (via Dst_Z_Cntr_inc with
+ * DST_Z_STRIDE=NUM_FACES). Call once per tile row, then call @ref _llk_unpack_dest_dvalid_section_done_
+ * after all rows.
+ *
+ * @param l1_face_idx: Face-level index into the L1 buffer for the start of this tile row.
+ * @param dest_tile_idx: Tile index within DEST for the first tile of this row.
+ * @pre @ref _llk_unpack_tilize_block_init_ must be called first to program the MOP.
  */
 inline void _llk_unpack_tilize_block_(const std::uint32_t l1_face_idx, const std::uint32_t dest_tile_idx)
 {
@@ -203,14 +218,16 @@ inline void _llk_unpack_tilize_block_(const std::uint32_t l1_face_idx, const std
 }
 
 /**
- * @brief MOP configuration for upk tilize strided, works for 32x32 and 16x32 tiles
- * @details Sets up MOP for unpacking half a face with strided instruction and increments L1 counter
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
+ * @brief Builds the MOP for strided unpack tilize; works for 32x32 and 16x32 tiles.
+ *
+ * Unpacks half a face with the strided instruction and increments the L1 counter.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
+ * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor (row-major).
+ * @tparam C_DIM_FACES: Number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile.
  * @param buf_desc_id: The buffer descriptor ID where the buffer information is
- * stored in the buffer descriptor table, values = 0 - 16
- * @param c_dim_face: number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile
+ *        stored in the buffer descriptor table, values = 0 - 16
  */
 template <std::uint32_t UNP_SEL, bool IS_32b_DEST_EN, std::uint32_t FULL_CT_DIM, std::uint32_t C_DIM_FACES>
 inline void _llk_unpack_tilize_strided_mop_config_(const std::uint32_t buf_desc_id)
@@ -236,14 +253,15 @@ inline void _llk_unpack_tilize_strided_mop_config_(const std::uint32_t buf_desc_
 }
 
 /**
- * @brief Initialized unpacker with stride values for tilize strided 32x32 or 16x32
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
- * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet
- * @tparam C_DIM_FACES: number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile
+ * @brief Initializes the unpacker with stride values for strided tilize of 32x32 or 16x32 tiles.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
+ * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet.
+ * @tparam C_DIM_FACES: Number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile.
  * @param buf_desc_id: The buffer descriptor ID where the buffer information is
- * stored in the buffer descriptor table, values = 0 - 16
+ *        stored in the buffer descriptor table, values = 0 - 16
+ * @post @ref _llk_unpack_tilize_strided_ is the matching execute call on this thread.
  */
 template <std::uint32_t UNP_SEL, bool IS_32b_DEST_EN, std::uint32_t FULL_CT_DIM, std::uint32_t C_DIM_FACES>
 inline void _llk_unpack_tilize_strided_init_(const std::uint32_t buf_desc_id)
@@ -265,14 +283,15 @@ inline void _llk_unpack_tilize_strided_init_(const std::uint32_t buf_desc_id)
 }
 
 /**
- * @brief Unpacks an entire tile, using the stride instruction to tilize for 32x32 or 16x32 tiles
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
- * @tparam C_DIM_FACES: number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile
- * @param tile_shape: xyz dimensions of the tile
- * @param l1_tile_idx: c_dim index of tile in L1
+ * @brief Unpacks and tilizes an entire tile using the stride instruction, for 32x32 or 16x32 tiles.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet.
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
+ * @tparam C_DIM_FACES: Number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile.
+ * @param tile_shape: xyz dimensions of the tile.
+ * @param l1_tile_idx: c_dim index of the tile in L1.
+ * @pre @ref _llk_unpack_tilize_strided_init_ must be called first to program the MOP.
  */
 template <std::uint32_t UNP_SEL, std::uint32_t FULL_CT_DIM, bool IS_32b_DEST_EN, std::uint32_t C_DIM_FACES>
 inline void _llk_unpack_tilize_strided_(const TileShape& tile_shape, const std::uint32_t l1_tile_idx)
@@ -325,14 +344,16 @@ inline void _llk_unpack_tilize_strided_(const TileShape& tile_shape, const std::
 }
 
 /**
- * @brief MOP configuration for upk tilize strided for tiles size 8x32, 4x32, 2x32, 1x32
- * @details Sets up MOP for unpacking half a face with strided instruction and increments L1 counter
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
- * @tparam ROWS_READ: number of rows read by one UNPACR0_STRIDE call
+ * @brief Builds the MOP for strided unpack tilize of small tiles (8x32, 4x32, 2x32, 1x32).
+ *
+ * Unpacks half a face with the strided instruction and increments the L1 counter.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
+ * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor (row-major).
+ * @tparam ROWS_READ: Number of rows read by one UNPACR0_STRIDE call.
  * @param buf_desc_id: The buffer descriptor ID where the buffer information is
- * stored in the buffer descriptor table, values = 0 - 16
+ *        stored in the buffer descriptor table, values = 0 - 16
  */
 template <std::uint32_t UNP_SEL, bool IS_32b_DEST_EN, std::uint32_t FULL_CT_DIM, std::uint32_t ROWS_READ>
 inline void _llk_unpack_tilize_strided_mop_config_small_faces_(const std::uint32_t buf_desc_id)
@@ -365,15 +386,16 @@ inline void _llk_unpack_tilize_strided_mop_config_small_faces_(const std::uint32
 }
 
 /**
- * @brief Initialized unpacker with stride values for tilize strided for 8x32, 4x32, 2x32, 1x32
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_DEST
- * @tparam IS_32b_DEST_EN: Set to True to enable using Math destination Register in 32b mode
- * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet
- * @tparam ROWS_READ: number of rows read by one UNPACR0_STRIDE call
- * @tparam C_DIM_FACES: number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile
+ * @brief Initializes the unpacker with stride values for strided tilize of small tiles (8x32, 4x32, 2x32, 1x32).
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam IS_32b_DEST_EN: Enables using the math destination register in 32-bit mode, values = <true/false>
+ * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet.
+ * @tparam ROWS_READ: Number of rows read by one UNPACR0_STRIDE call.
+ * @tparam C_DIM_FACES: Number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile.
  * @param buf_desc_id: The buffer descriptor ID where the buffer information is
- * stored in the buffer descriptor table, values = 0 - 16
+ *        stored in the buffer descriptor table, values = 0 - 16
+ * @post @ref _llk_unpack_tilize_strided_small_faces_ is the matching execute call on this thread.
  */
 template <std::uint32_t UNP_SEL, bool IS_32b_DEST_EN, std::uint32_t FULL_CT_DIM, std::uint32_t ROWS_READ, std::uint32_t C_DIM_FACES>
 inline void _llk_unpack_tilize_strided_init_small_faces_(const std::uint32_t buf_desc_id)
@@ -385,13 +407,12 @@ inline void _llk_unpack_tilize_strided_init_small_faces_(const std::uint32_t buf
 }
 
 /**
- * @brief Unpacks an entire tiny tile, using the stride instruction to tilize. Does sizes 8x32, 4x32, 2x32, 1x32
- * @tparam UNP_SEL: Selects which unpacker resource to use,
- * values = p_unpacr::UNP_A/p_unpacr::UNP_B/p_unpacr::UNP_S
- * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet
- * @param tile_shape: xyz dimensions of the tile
- * @param l1_tile_idx: c_dim index of tile in L1
- * @param c_dim_face: number of faces in c_dim = number of tiles in c_dim * faces in c_dim per tile
+ * @brief Unpacks and tilizes an entire tiny tile using the stride instruction; sizes 8x32, 4x32, 2x32, 1x32.
+ *
+ * @tparam UNP_SEL: Selects which unpacker resource to use, values = <p_unpacr::UNP_A/UNP_B/UNP_DEST>
+ * @tparam FULL_CT_DIM: Number of tiles in a row of the input tensor. Input tensor is row-major format. R_DIM not implemented yet.
+ * @param tile_shape: xyz dimensions of the tile.
+ * @pre @ref _llk_unpack_tilize_strided_init_small_faces_ must be called first to program the MOP.
  */
 template <std::uint32_t UNP_SEL, std::uint32_t FULL_CT_DIM>
 inline void _llk_unpack_tilize_strided_small_faces_(const TileShape& tile_shape)
