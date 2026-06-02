@@ -20,9 +20,9 @@ inline void llk_unpack_tilize_init(const std::uint32_t operand, const std::uint3
         unpack_src_format[operand_id], unpack_dst_format[operand_id], ct_dim, face_r_dim, narrow_tile, num_faces);
 }
 
-inline void llk_unpack_tilize_uninit(const std::uint32_t operand, const std::uint32_t face_r_dim = FACE_R_DIM) {
+inline void llk_unpack_tilize_uninit(const std::uint32_t operand) {
     std::uint32_t operand_id = get_operand_id(operand);
-    _llk_unpack_tilize_uninit_((uint)unpack_dst_format[operand_id], face_r_dim);
+    _llk_unpack_tilize_uninit_((uint)unpack_dst_format[operand_id]);
 }
 
 inline void llk_unpack_tilize(std::uint32_t operand, std::uint32_t tile_index, std::uint32_t block_ct_dim) {
@@ -115,8 +115,7 @@ inline void llk_unpack_tilizeA_B(
     std::uint32_t tile_index_a,
     std::uint32_t tile_index_b,
     std::uint32_t block_ct_dim,
-    std::uint32_t num_faces = 4)
-{
+    std::uint32_t num_faces = 4) {
     std::uint32_t operandA_id = get_operand_id(operandA);
     const std::uint32_t face_r_dim = get_operand_face_r_dim(operandA_id);
     // const std::uint32_t num_faces = get_operand_num_faces(operandA_id);
@@ -154,7 +153,11 @@ inline void llk_unpack_tilizeA_B(
     WAYPOINT("UPTD");
 }
 
-template <bool neginf_srcA = false, std::uint32_t reload_srcB = false, bool zero_srcA = false, bool zero_srcA_reduce = false>
+template <
+    bool neginf_srcA = false,
+    std::uint32_t reload_srcB = false,
+    bool zero_srcA = false,
+    bool zero_srcA_reduce = false>
 inline void llk_unpack_tilizeA_B_block(
     std::uint32_t operandA,
     std::uint32_t operandB,
@@ -198,6 +201,5 @@ inline void llk_unpack_fast_tilize_block(
 
 inline void llk_unpack_tilizeA_B_uninit(const std::uint32_t operand) {
     std::uint32_t operand_id = get_operand_id(operand);
-    const std::uint32_t face_r_dim = get_operand_face_r_dim(operand_id);
-    _llk_unpack_tilizeA_B_uninit_((uint)unpack_dst_format[operand_id], face_r_dim);
+    _llk_unpack_tilizeA_B_uninit_((uint)unpack_dst_format[operand_id]);
 }
