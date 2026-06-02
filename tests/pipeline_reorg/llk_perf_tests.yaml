@@ -123,14 +123,44 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    mapfile -t ALL_TESTS < <(ls perf_*.py | sort)
-    MY_TESTS=()
-    for i in "${!ALL_TESTS[@]}"; do
-      if (( i % N_GROUPS == GROUP - 1 )); then
-        MY_TESTS+=("${ALL_TESTS[i]}")
-      fi
-    done
-    echo "Group ${GROUP}/${N_GROUPS} runs: ${MY_TESTS[*]}"
+    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
+    # granularity. One pytest invocation per file is required to get a clean
+    # `tt-smi -r 0` between tests, so we balance collected item counts across
+    # the N_GROUPS bins rather than balancing item-level splits.
+    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re
+
+    group = int(sys.argv[1])
+    n_groups = int(sys.argv[2])
+
+    files = sorted(glob.glob("perf_*.py"))
+    counts = {}
+    for f in files:
+        out = subprocess.run(
+            ["pytest", "--collect-only", "-q", "-m", "perf", f],
+            capture_output=True, text=True
+        ).stdout
+        n = 0
+        for line in out.splitlines():
+            m = re.match(r"^\s*(\d+) tests? collected", line)
+            if m:
+                n = int(m.group(1))
+                break
+        counts[f] = n
+
+    # First-fit-decreasing: heaviest file first, into the lightest bin.
+    bins = [[0, []] for _ in range(n_groups)]
+    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        bins.sort(key=lambda b: (b[0], len(b[1])))
+        bins[0][0] += c
+        bins[0][1].append(f)
+
+    # Deterministic execution order inside this group's bin.
+    for f in sorted(bins[group - 1][1]):
+        print(f)
+    PY
+    )
+    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
@@ -151,7 +181,7 @@
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 150
+      timeout: 120
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 2/5
@@ -168,14 +198,44 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    mapfile -t ALL_TESTS < <(ls perf_*.py | sort)
-    MY_TESTS=()
-    for i in "${!ALL_TESTS[@]}"; do
-      if (( i % N_GROUPS == GROUP - 1 )); then
-        MY_TESTS+=("${ALL_TESTS[i]}")
-      fi
-    done
-    echo "Group ${GROUP}/${N_GROUPS} runs: ${MY_TESTS[*]}"
+    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
+    # granularity. One pytest invocation per file is required to get a clean
+    # `tt-smi -r 0` between tests, so we balance collected item counts across
+    # the N_GROUPS bins rather than balancing item-level splits.
+    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re
+
+    group = int(sys.argv[1])
+    n_groups = int(sys.argv[2])
+
+    files = sorted(glob.glob("perf_*.py"))
+    counts = {}
+    for f in files:
+        out = subprocess.run(
+            ["pytest", "--collect-only", "-q", "-m", "perf", f],
+            capture_output=True, text=True
+        ).stdout
+        n = 0
+        for line in out.splitlines():
+            m = re.match(r"^\s*(\d+) tests? collected", line)
+            if m:
+                n = int(m.group(1))
+                break
+        counts[f] = n
+
+    # First-fit-decreasing: heaviest file first, into the lightest bin.
+    bins = [[0, []] for _ in range(n_groups)]
+    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        bins.sort(key=lambda b: (b[0], len(b[1])))
+        bins[0][0] += c
+        bins[0][1].append(f)
+
+    # Deterministic execution order inside this group's bin.
+    for f in sorted(bins[group - 1][1]):
+        print(f)
+    PY
+    )
+    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
@@ -196,7 +256,7 @@
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 150
+      timeout: 120
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 3/5
@@ -213,14 +273,44 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    mapfile -t ALL_TESTS < <(ls perf_*.py | sort)
-    MY_TESTS=()
-    for i in "${!ALL_TESTS[@]}"; do
-      if (( i % N_GROUPS == GROUP - 1 )); then
-        MY_TESTS+=("${ALL_TESTS[i]}")
-      fi
-    done
-    echo "Group ${GROUP}/${N_GROUPS} runs: ${MY_TESTS[*]}"
+    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
+    # granularity. One pytest invocation per file is required to get a clean
+    # `tt-smi -r 0` between tests, so we balance collected item counts across
+    # the N_GROUPS bins rather than balancing item-level splits.
+    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re
+
+    group = int(sys.argv[1])
+    n_groups = int(sys.argv[2])
+
+    files = sorted(glob.glob("perf_*.py"))
+    counts = {}
+    for f in files:
+        out = subprocess.run(
+            ["pytest", "--collect-only", "-q", "-m", "perf", f],
+            capture_output=True, text=True
+        ).stdout
+        n = 0
+        for line in out.splitlines():
+            m = re.match(r"^\s*(\d+) tests? collected", line)
+            if m:
+                n = int(m.group(1))
+                break
+        counts[f] = n
+
+    # First-fit-decreasing: heaviest file first, into the lightest bin.
+    bins = [[0, []] for _ in range(n_groups)]
+    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        bins.sort(key=lambda b: (b[0], len(b[1])))
+        bins[0][0] += c
+        bins[0][1].append(f)
+
+    # Deterministic execution order inside this group's bin.
+    for f in sorted(bins[group - 1][1]):
+        print(f)
+    PY
+    )
+    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
@@ -241,7 +331,7 @@
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 150
+      timeout: 120
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 4/5
@@ -258,14 +348,44 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    mapfile -t ALL_TESTS < <(ls perf_*.py | sort)
-    MY_TESTS=()
-    for i in "${!ALL_TESTS[@]}"; do
-      if (( i % N_GROUPS == GROUP - 1 )); then
-        MY_TESTS+=("${ALL_TESTS[i]}")
-      fi
-    done
-    echo "Group ${GROUP}/${N_GROUPS} runs: ${MY_TESTS[*]}"
+    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
+    # granularity. One pytest invocation per file is required to get a clean
+    # `tt-smi -r 0` between tests, so we balance collected item counts across
+    # the N_GROUPS bins rather than balancing item-level splits.
+    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re
+
+    group = int(sys.argv[1])
+    n_groups = int(sys.argv[2])
+
+    files = sorted(glob.glob("perf_*.py"))
+    counts = {}
+    for f in files:
+        out = subprocess.run(
+            ["pytest", "--collect-only", "-q", "-m", "perf", f],
+            capture_output=True, text=True
+        ).stdout
+        n = 0
+        for line in out.splitlines():
+            m = re.match(r"^\s*(\d+) tests? collected", line)
+            if m:
+                n = int(m.group(1))
+                break
+        counts[f] = n
+
+    # First-fit-decreasing: heaviest file first, into the lightest bin.
+    bins = [[0, []] for _ in range(n_groups)]
+    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        bins.sort(key=lambda b: (b[0], len(b[1])))
+        bins[0][0] += c
+        bins[0][1].append(f)
+
+    # Deterministic execution order inside this group's bin.
+    for f in sorted(bins[group - 1][1]):
+        print(f)
+    PY
+    )
+    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
@@ -286,7 +406,7 @@
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 150
+      timeout: 120
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 5/5
@@ -303,14 +423,44 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    mapfile -t ALL_TESTS < <(ls perf_*.py | sort)
-    MY_TESTS=()
-    for i in "${!ALL_TESTS[@]}"; do
-      if (( i % N_GROUPS == GROUP - 1 )); then
-        MY_TESTS+=("${ALL_TESTS[i]}")
-      fi
-    done
-    echo "Group ${GROUP}/${N_GROUPS} runs: ${MY_TESTS[*]}"
+    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
+    # granularity. One pytest invocation per file is required to get a clean
+    # `tt-smi -r 0` between tests, so we balance collected item counts across
+    # the N_GROUPS bins rather than balancing item-level splits.
+    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re
+
+    group = int(sys.argv[1])
+    n_groups = int(sys.argv[2])
+
+    files = sorted(glob.glob("perf_*.py"))
+    counts = {}
+    for f in files:
+        out = subprocess.run(
+            ["pytest", "--collect-only", "-q", "-m", "perf", f],
+            capture_output=True, text=True
+        ).stdout
+        n = 0
+        for line in out.splitlines():
+            m = re.match(r"^\s*(\d+) tests? collected", line)
+            if m:
+                n = int(m.group(1))
+                break
+        counts[f] = n
+
+    # First-fit-decreasing: heaviest file first, into the lightest bin.
+    bins = [[0, []] for _ in range(n_groups)]
+    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        bins.sort(key=lambda b: (b[0], len(b[1])))
+        bins[0][0] += c
+        bins[0][1].append(f)
+
+    # Deterministic execution order inside this group's bin.
+    for f in sorted(bins[group - 1][1]):
+        print(f)
+    PY
+    )
+    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
@@ -331,5 +481,5 @@
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 150
+      timeout: 120
   owner_id: U07J3K6KS1K
