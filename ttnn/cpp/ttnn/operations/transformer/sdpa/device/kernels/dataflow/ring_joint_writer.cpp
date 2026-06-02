@@ -274,7 +274,7 @@ void save_accumulators_with_trid(
         cb_sum_out,
         stats_tile_bytes);
 
-    noc.async_writes_flushed<Noc::ResponseMode::NON_POSTED, Noc::BarrierMode::TXN_ID>(save_trid);
+    noc.async_writes_flushed<NocOptions::TXN_ID>({.trid = save_trid});
     // Reset TRID to 0 to avoid leaking it to unrelated writes (e.g. write_block_row_grouped_trid on last ring iter).
     // Without this, subsequent noc_async_write calls would inflate save_trid's outstanding count,
     // causing noc.async_write_barrier<TXN_ID>(save_trid) to wait for unrelated writes.
@@ -613,7 +613,7 @@ void kernel_main() {
             // barriers on pf_trid first to ensure the prior save with that TRID has landed.
             auto prefetch_for = [&](uint32_t pf_q_index, uint32_t pf_trid, bool barrier_first) {
                 if (barrier_first) {
-                    noc.async_write_barrier<Noc::BarrierMode::TXN_ID>(pf_trid);
+                    noc.async_write_barrier<NocOptions::TXN_ID>({.trid = pf_trid});
                 }
                 const uint32_t gq = remap_q_index(global_q_start + pf_q_index, num_q_chunks, use_zigzag_balancing);
                 const uint32_t nb_pf = gq / (NH * num_q_chunks);

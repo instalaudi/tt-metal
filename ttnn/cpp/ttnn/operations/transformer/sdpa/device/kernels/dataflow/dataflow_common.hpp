@@ -1473,7 +1473,7 @@ void write_block_row_grouped(
                         {.page_id = tile_id});
                     ++tile_id;
                     if (++barrier_count == barrier_threshold) {
-                        noc.async_writes_flushed<Noc::ResponseMode::NON_POSTED, Noc::BarrierMode::TXN_ID>(default_trid);
+                        noc.async_writes_flushed<NocOptions::TXN_ID>({.trid = default_trid});
                         barrier_count = 0;
                     }
                 }
@@ -1481,7 +1481,7 @@ void write_block_row_grouped(
             l1_read_addr += cols * tile_bytes;
         }
         // Flush THIS drain's writes (default trid) before pop so compute can safely reuse the L1 slot.
-        noc.async_writes_flushed<Noc::ResponseMode::NON_POSTED, Noc::BarrierMode::TXN_ID>(default_trid);
+        noc.async_writes_flushed<NocOptions::TXN_ID>({.trid = default_trid});
         cb.pop_front(tiles_this_group);
     }
     noc.async_write_barrier();
@@ -1529,7 +1529,7 @@ void write_block_row_grouped_trid(
             cat_addr_generator.issue_writes(
                 noc, group_slice, end_seq_tile, cb.get_read_ptr(), outer_stride, tile_bytes);
         }
-        noc.async_writes_flushed<Noc::ResponseMode::NON_POSTED, Noc::BarrierMode::TXN_ID>(flush_trid);
+        noc.async_writes_flushed<NocOptions::TXN_ID>({.trid = flush_trid});
         cb.pop_front(tiles_this_group);
     }
 }

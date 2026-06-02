@@ -457,7 +457,7 @@ void kernel_main() {
                     sender_sem.wait(sender_wait_count);
                     sender_sem.set(0);
                     if constexpr (mcast_enabled) {
-                        noc.async_write_multicast<Noc::McastMode::EXCLUDE_SRC>(
+                        noc.async_write_multicast<NocOptions::DEFAULT>(
                             CoreLocalMem<uint32_t>(cb_k_start_address),
                             MulticastEndpoint{},
                             k_chunk_tiles * k_tile_bytes,
@@ -648,7 +648,7 @@ void kernel_main() {
                     sender_sem.wait(sender_wait_count);
                     sender_sem.set(0);
                     if constexpr (mcast_enabled) {
-                        noc.async_write_multicast<Noc::McastMode::EXCLUDE_SRC>(
+                        noc.async_write_multicast<NocOptions::DEFAULT>(
                             CoreLocalMem<uint32_t>(cb_v_start_address),
                             MulticastEndpoint{},
                             v_chunk_tiles * v_tile_bytes,

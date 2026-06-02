@@ -222,7 +222,7 @@ public:
             sender_sem.wait(sender_wait_count_);
             sender_sem.set(0);
             MulticastEndpoint mcast_dst;
-            noc.async_write_multicast<Noc::McastMode::EXCLUDE_SRC>(
+            noc.async_write_multicast<NocOptions::DEFAULT>(
                 CoreLocalMem<uint32_t>(cb_addr),
                 mcast_dst,
                 num_tiles * tile_bytes,

@@ -670,7 +670,7 @@ uint32_t read_k(
             }
             noc.async_read_barrier();
             // Multicast the full K^T chunk to all receiver cores at once
-            noc.async_write_multicast<Noc::McastMode::EXCLUDE_SRC>(
+            noc.async_write_multicast<NocOptions::DEFAULT>(
                 CoreLocalMem<uint32_t>(k_write_ptr),
                 MulticastEndpoint{},
                 k_chunk_tiles * k_tile_bytes,
@@ -688,7 +688,7 @@ uint32_t read_k(
             constexpr uint32_t VALID = 1;
             Semaphore<> mcast_sem(mcast_params.mcast_sem_id);
             mcast_sem.set(VALID);
-            mcast_sem.template set_multicast<Noc::McastMode::EXCLUDE_SRC>(
+            mcast_sem.template set_multicast<NocOptions::DEFAULT>(
                 noc,
                 mcast_params.mcast_x,
                 mcast_params.mcast_y0,
