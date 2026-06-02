@@ -123,16 +123,19 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
-    # granularity. One pytest invocation per file is required to get a clean
-    # `tt-smi -r 0` between tests, so we balance collected item counts across
-    # the N_GROUPS bins rather than balancing item-level splits.
-    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
-    import subprocess, sys, glob, re
+    # Slice-level greedy bin-pack with an adaptive target, mirroring how
+    # pytest-split distributes items across shards. Files larger than the
+    # target are cut into K slices (no upper cap on K) so an oversized test
+    # overflows into multiple slices/bins instead of pinning a single bin.
+    # Each slice is its own pytest invocation with its own preceding
+    # `tt-smi -r 0` (the reset-between-tests fix this branch exists for).
+    ASSIGNMENTS=$(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re, math
 
     group = int(sys.argv[1])
     n_groups = int(sys.argv[2])
 
+    # 1. Collect item counts per file (CPU only, no chip access).
     files = sorted(glob.glob("perf_*.py"))
     counts = {}
     for f in files:
@@ -148,33 +151,66 @@
                 break
         counts[f] = n
 
-    # First-fit-decreasing: heaviest file first, into the lightest bin.
-    bins = [[0, []] for _ in range(n_groups)]
-    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        bins.sort(key=lambda b: (b[0], len(b[1])))
-        bins[0][0] += c
-        bins[0][1].append(f)
+    # 2. Adaptive target: half of an ideal bin, floored at 1500. Scales
+    #    with suite size so it auto-adapts as tests are added or grow.
+    total = sum(counts.values())
+    target = max(1500, total // (2 * n_groups))
 
-    # Deterministic execution order inside this group's bin.
-    for f in sorted(bins[group - 1][1]):
-        print(f)
+    # 3. Slice each file into K parts (no upper cap on K).
+    slices = []  # (file, group_idx, total_splits, items)
+    for f, c in counts.items():
+        K = max(1, math.ceil(c / target)) if c > 0 else 1
+        base = c // K if K > 0 else 0
+        rem = c - base * K
+        # Even split; the rem extra items spill into the earliest slices.
+        for i in range(K):
+            slice_items = base + (1 if i < rem else 0)
+            slices.append((f, i + 1, K, slice_items))
+
+    # 4. Greedy bin-pack slices into n_groups bins (first-fit-decreasing).
+    bins = [[0, []] for _ in range(n_groups)]
+    for s in sorted(slices, key=lambda x: -x[3]):
+        bins.sort(key=lambda b: (b[0], len(b[1])))  # lightest bin first
+        bins[0][0] += s[3]
+        bins[0][1].append(s)
+
+    # 5. Emit this group's slices as file:group_idx:total_splits:items.
+    for f, idx, total_splits, items in sorted(bins[group - 1][1]):
+        print(f"{f}:{idx}:{total_splits}:{items}")
     PY
     )
-    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
+    echo "Group ${GROUP}/${N_GROUPS} slices:"
+    echo "$ASSIGNMENTS"
+
+    # Compile-producer once over every file this group touches (whole files,
+    # no --splits, so the cache covers items on either side of a slice cut).
+    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
-      --junitxml=pytest-report-blackhole-${GROUP}-compile.xml \
-      "${MY_TESTS[@]}"
+      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
+      "${MY_FILES[@]}"
 
-    for test in "${MY_TESTS[@]}"; do
-      tname="${test%.py}"
+    # Consumer loop: one pytest invocation per slice, board reset before each.
+    while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
+      [ -z "$FILE" ] && continue
+      tname="${FILE%.py}"
+
+      if [ "$TOTAL" = "1" ]; then
+        SPLIT_ARGS=""
+        REPORT_NAME="${tname}-run"
+      else
+        SPLIT_ARGS="--splits ${TOTAL} --group ${GIDX}"
+        REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
+      fi
+
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
-        --junitxml="pytest-report-blackhole-${GROUP}-${tname}-run.xml" \
-        "$test"
-    done
+        $SPLIT_ARGS \
+        --junitxml="pytest-report-blackhole-${GROUP}-${REPORT_NAME}.xml" \
+        "$FILE"
+    done <<< "$ASSIGNMENTS"
 
     junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
       pytest-report-blackhole-${GROUP}-*-run.xml \
@@ -198,16 +234,19 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
-    # granularity. One pytest invocation per file is required to get a clean
-    # `tt-smi -r 0` between tests, so we balance collected item counts across
-    # the N_GROUPS bins rather than balancing item-level splits.
-    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
-    import subprocess, sys, glob, re
+    # Slice-level greedy bin-pack with an adaptive target, mirroring how
+    # pytest-split distributes items across shards. Files larger than the
+    # target are cut into K slices (no upper cap on K) so an oversized test
+    # overflows into multiple slices/bins instead of pinning a single bin.
+    # Each slice is its own pytest invocation with its own preceding
+    # `tt-smi -r 0` (the reset-between-tests fix this branch exists for).
+    ASSIGNMENTS=$(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re, math
 
     group = int(sys.argv[1])
     n_groups = int(sys.argv[2])
 
+    # 1. Collect item counts per file (CPU only, no chip access).
     files = sorted(glob.glob("perf_*.py"))
     counts = {}
     for f in files:
@@ -223,33 +262,66 @@
                 break
         counts[f] = n
 
-    # First-fit-decreasing: heaviest file first, into the lightest bin.
-    bins = [[0, []] for _ in range(n_groups)]
-    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        bins.sort(key=lambda b: (b[0], len(b[1])))
-        bins[0][0] += c
-        bins[0][1].append(f)
+    # 2. Adaptive target: half of an ideal bin, floored at 1500. Scales
+    #    with suite size so it auto-adapts as tests are added or grow.
+    total = sum(counts.values())
+    target = max(1500, total // (2 * n_groups))
 
-    # Deterministic execution order inside this group's bin.
-    for f in sorted(bins[group - 1][1]):
-        print(f)
+    # 3. Slice each file into K parts (no upper cap on K).
+    slices = []  # (file, group_idx, total_splits, items)
+    for f, c in counts.items():
+        K = max(1, math.ceil(c / target)) if c > 0 else 1
+        base = c // K if K > 0 else 0
+        rem = c - base * K
+        # Even split; the rem extra items spill into the earliest slices.
+        for i in range(K):
+            slice_items = base + (1 if i < rem else 0)
+            slices.append((f, i + 1, K, slice_items))
+
+    # 4. Greedy bin-pack slices into n_groups bins (first-fit-decreasing).
+    bins = [[0, []] for _ in range(n_groups)]
+    for s in sorted(slices, key=lambda x: -x[3]):
+        bins.sort(key=lambda b: (b[0], len(b[1])))  # lightest bin first
+        bins[0][0] += s[3]
+        bins[0][1].append(s)
+
+    # 5. Emit this group's slices as file:group_idx:total_splits:items.
+    for f, idx, total_splits, items in sorted(bins[group - 1][1]):
+        print(f"{f}:{idx}:{total_splits}:{items}")
     PY
     )
-    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
+    echo "Group ${GROUP}/${N_GROUPS} slices:"
+    echo "$ASSIGNMENTS"
+
+    # Compile-producer once over every file this group touches (whole files,
+    # no --splits, so the cache covers items on either side of a slice cut).
+    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
-      --junitxml=pytest-report-blackhole-${GROUP}-compile.xml \
-      "${MY_TESTS[@]}"
+      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
+      "${MY_FILES[@]}"
 
-    for test in "${MY_TESTS[@]}"; do
-      tname="${test%.py}"
+    # Consumer loop: one pytest invocation per slice, board reset before each.
+    while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
+      [ -z "$FILE" ] && continue
+      tname="${FILE%.py}"
+
+      if [ "$TOTAL" = "1" ]; then
+        SPLIT_ARGS=""
+        REPORT_NAME="${tname}-run"
+      else
+        SPLIT_ARGS="--splits ${TOTAL} --group ${GIDX}"
+        REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
+      fi
+
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
-        --junitxml="pytest-report-blackhole-${GROUP}-${tname}-run.xml" \
-        "$test"
-    done
+        $SPLIT_ARGS \
+        --junitxml="pytest-report-blackhole-${GROUP}-${REPORT_NAME}.xml" \
+        "$FILE"
+    done <<< "$ASSIGNMENTS"
 
     junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
       pytest-report-blackhole-${GROUP}-*-run.xml \
@@ -273,16 +345,19 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
-    # granularity. One pytest invocation per file is required to get a clean
-    # `tt-smi -r 0` between tests, so we balance collected item counts across
-    # the N_GROUPS bins rather than balancing item-level splits.
-    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
-    import subprocess, sys, glob, re
+    # Slice-level greedy bin-pack with an adaptive target, mirroring how
+    # pytest-split distributes items across shards. Files larger than the
+    # target are cut into K slices (no upper cap on K) so an oversized test
+    # overflows into multiple slices/bins instead of pinning a single bin.
+    # Each slice is its own pytest invocation with its own preceding
+    # `tt-smi -r 0` (the reset-between-tests fix this branch exists for).
+    ASSIGNMENTS=$(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re, math
 
     group = int(sys.argv[1])
     n_groups = int(sys.argv[2])
 
+    # 1. Collect item counts per file (CPU only, no chip access).
     files = sorted(glob.glob("perf_*.py"))
     counts = {}
     for f in files:
@@ -298,33 +373,66 @@
                 break
         counts[f] = n
 
-    # First-fit-decreasing: heaviest file first, into the lightest bin.
-    bins = [[0, []] for _ in range(n_groups)]
-    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        bins.sort(key=lambda b: (b[0], len(b[1])))
-        bins[0][0] += c
-        bins[0][1].append(f)
+    # 2. Adaptive target: half of an ideal bin, floored at 1500. Scales
+    #    with suite size so it auto-adapts as tests are added or grow.
+    total = sum(counts.values())
+    target = max(1500, total // (2 * n_groups))
 
-    # Deterministic execution order inside this group's bin.
-    for f in sorted(bins[group - 1][1]):
-        print(f)
+    # 3. Slice each file into K parts (no upper cap on K).
+    slices = []  # (file, group_idx, total_splits, items)
+    for f, c in counts.items():
+        K = max(1, math.ceil(c / target)) if c > 0 else 1
+        base = c // K if K > 0 else 0
+        rem = c - base * K
+        # Even split; the rem extra items spill into the earliest slices.
+        for i in range(K):
+            slice_items = base + (1 if i < rem else 0)
+            slices.append((f, i + 1, K, slice_items))
+
+    # 4. Greedy bin-pack slices into n_groups bins (first-fit-decreasing).
+    bins = [[0, []] for _ in range(n_groups)]
+    for s in sorted(slices, key=lambda x: -x[3]):
+        bins.sort(key=lambda b: (b[0], len(b[1])))  # lightest bin first
+        bins[0][0] += s[3]
+        bins[0][1].append(s)
+
+    # 5. Emit this group's slices as file:group_idx:total_splits:items.
+    for f, idx, total_splits, items in sorted(bins[group - 1][1]):
+        print(f"{f}:{idx}:{total_splits}:{items}")
     PY
     )
-    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
+    echo "Group ${GROUP}/${N_GROUPS} slices:"
+    echo "$ASSIGNMENTS"
+
+    # Compile-producer once over every file this group touches (whole files,
+    # no --splits, so the cache covers items on either side of a slice cut).
+    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
-      --junitxml=pytest-report-blackhole-${GROUP}-compile.xml \
-      "${MY_TESTS[@]}"
+      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
+      "${MY_FILES[@]}"
 
-    for test in "${MY_TESTS[@]}"; do
-      tname="${test%.py}"
+    # Consumer loop: one pytest invocation per slice, board reset before each.
+    while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
+      [ -z "$FILE" ] && continue
+      tname="${FILE%.py}"
+
+      if [ "$TOTAL" = "1" ]; then
+        SPLIT_ARGS=""
+        REPORT_NAME="${tname}-run"
+      else
+        SPLIT_ARGS="--splits ${TOTAL} --group ${GIDX}"
+        REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
+      fi
+
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
-        --junitxml="pytest-report-blackhole-${GROUP}-${tname}-run.xml" \
-        "$test"
-    done
+        $SPLIT_ARGS \
+        --junitxml="pytest-report-blackhole-${GROUP}-${REPORT_NAME}.xml" \
+        "$FILE"
+    done <<< "$ASSIGNMENTS"
 
     junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
       pytest-report-blackhole-${GROUP}-*-run.xml \
@@ -348,16 +456,19 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
-    # granularity. One pytest invocation per file is required to get a clean
-    # `tt-smi -r 0` between tests, so we balance collected item counts across
-    # the N_GROUPS bins rather than balancing item-level splits.
-    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
-    import subprocess, sys, glob, re
+    # Slice-level greedy bin-pack with an adaptive target, mirroring how
+    # pytest-split distributes items across shards. Files larger than the
+    # target are cut into K slices (no upper cap on K) so an oversized test
+    # overflows into multiple slices/bins instead of pinning a single bin.
+    # Each slice is its own pytest invocation with its own preceding
+    # `tt-smi -r 0` (the reset-between-tests fix this branch exists for).
+    ASSIGNMENTS=$(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re, math
 
     group = int(sys.argv[1])
     n_groups = int(sys.argv[2])
 
+    # 1. Collect item counts per file (CPU only, no chip access).
     files = sorted(glob.glob("perf_*.py"))
     counts = {}
     for f in files:
@@ -373,33 +484,66 @@
                 break
         counts[f] = n
 
-    # First-fit-decreasing: heaviest file first, into the lightest bin.
-    bins = [[0, []] for _ in range(n_groups)]
-    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        bins.sort(key=lambda b: (b[0], len(b[1])))
-        bins[0][0] += c
-        bins[0][1].append(f)
+    # 2. Adaptive target: half of an ideal bin, floored at 1500. Scales
+    #    with suite size so it auto-adapts as tests are added or grow.
+    total = sum(counts.values())
+    target = max(1500, total // (2 * n_groups))
 
-    # Deterministic execution order inside this group's bin.
-    for f in sorted(bins[group - 1][1]):
-        print(f)
+    # 3. Slice each file into K parts (no upper cap on K).
+    slices = []  # (file, group_idx, total_splits, items)
+    for f, c in counts.items():
+        K = max(1, math.ceil(c / target)) if c > 0 else 1
+        base = c // K if K > 0 else 0
+        rem = c - base * K
+        # Even split; the rem extra items spill into the earliest slices.
+        for i in range(K):
+            slice_items = base + (1 if i < rem else 0)
+            slices.append((f, i + 1, K, slice_items))
+
+    # 4. Greedy bin-pack slices into n_groups bins (first-fit-decreasing).
+    bins = [[0, []] for _ in range(n_groups)]
+    for s in sorted(slices, key=lambda x: -x[3]):
+        bins.sort(key=lambda b: (b[0], len(b[1])))  # lightest bin first
+        bins[0][0] += s[3]
+        bins[0][1].append(s)
+
+    # 5. Emit this group's slices as file:group_idx:total_splits:items.
+    for f, idx, total_splits, items in sorted(bins[group - 1][1]):
+        print(f"{f}:{idx}:{total_splits}:{items}")
     PY
     )
-    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
+    echo "Group ${GROUP}/${N_GROUPS} slices:"
+    echo "$ASSIGNMENTS"
+
+    # Compile-producer once over every file this group touches (whole files,
+    # no --splits, so the cache covers items on either side of a slice cut).
+    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
-      --junitxml=pytest-report-blackhole-${GROUP}-compile.xml \
-      "${MY_TESTS[@]}"
+      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
+      "${MY_FILES[@]}"
 
-    for test in "${MY_TESTS[@]}"; do
-      tname="${test%.py}"
+    # Consumer loop: one pytest invocation per slice, board reset before each.
+    while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
+      [ -z "$FILE" ] && continue
+      tname="${FILE%.py}"
+
+      if [ "$TOTAL" = "1" ]; then
+        SPLIT_ARGS=""
+        REPORT_NAME="${tname}-run"
+      else
+        SPLIT_ARGS="--splits ${TOTAL} --group ${GIDX}"
+        REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
+      fi
+
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
-        --junitxml="pytest-report-blackhole-${GROUP}-${tname}-run.xml" \
-        "$test"
-    done
+        $SPLIT_ARGS \
+        --junitxml="pytest-report-blackhole-${GROUP}-${REPORT_NAME}.xml" \
+        "$FILE"
+    done <<< "$ASSIGNMENTS"
 
     junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
       pytest-report-blackhole-${GROUP}-*-run.xml \
@@ -423,16 +567,19 @@
     PYTEST_COMPILE_EXTRA="-q --override-ini=log_cli=false"
     PYTEST_RUN_EXTRA="-q --override-ini=log_cli=false"
 
-    # Variant-count-balanced greedy bin-pack (first-fit-decreasing) at file
-    # granularity. One pytest invocation per file is required to get a clean
-    # `tt-smi -r 0` between tests, so we balance collected item counts across
-    # the N_GROUPS bins rather than balancing item-level splits.
-    mapfile -t MY_TESTS < <(python3 - "$GROUP" "$N_GROUPS" <<'PY'
-    import subprocess, sys, glob, re
+    # Slice-level greedy bin-pack with an adaptive target, mirroring how
+    # pytest-split distributes items across shards. Files larger than the
+    # target are cut into K slices (no upper cap on K) so an oversized test
+    # overflows into multiple slices/bins instead of pinning a single bin.
+    # Each slice is its own pytest invocation with its own preceding
+    # `tt-smi -r 0` (the reset-between-tests fix this branch exists for).
+    ASSIGNMENTS=$(python3 - "$GROUP" "$N_GROUPS" <<'PY'
+    import subprocess, sys, glob, re, math
 
     group = int(sys.argv[1])
     n_groups = int(sys.argv[2])
 
+    # 1. Collect item counts per file (CPU only, no chip access).
     files = sorted(glob.glob("perf_*.py"))
     counts = {}
     for f in files:
@@ -448,33 +595,66 @@
                 break
         counts[f] = n
 
-    # First-fit-decreasing: heaviest file first, into the lightest bin.
-    bins = [[0, []] for _ in range(n_groups)]
-    for f, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        bins.sort(key=lambda b: (b[0], len(b[1])))
-        bins[0][0] += c
-        bins[0][1].append(f)
+    # 2. Adaptive target: half of an ideal bin, floored at 1500. Scales
+    #    with suite size so it auto-adapts as tests are added or grow.
+    total = sum(counts.values())
+    target = max(1500, total // (2 * n_groups))
 
-    # Deterministic execution order inside this group's bin.
-    for f in sorted(bins[group - 1][1]):
-        print(f)
+    # 3. Slice each file into K parts (no upper cap on K).
+    slices = []  # (file, group_idx, total_splits, items)
+    for f, c in counts.items():
+        K = max(1, math.ceil(c / target)) if c > 0 else 1
+        base = c // K if K > 0 else 0
+        rem = c - base * K
+        # Even split; the rem extra items spill into the earliest slices.
+        for i in range(K):
+            slice_items = base + (1 if i < rem else 0)
+            slices.append((f, i + 1, K, slice_items))
+
+    # 4. Greedy bin-pack slices into n_groups bins (first-fit-decreasing).
+    bins = [[0, []] for _ in range(n_groups)]
+    for s in sorted(slices, key=lambda x: -x[3]):
+        bins.sort(key=lambda b: (b[0], len(b[1])))  # lightest bin first
+        bins[0][0] += s[3]
+        bins[0][1].append(s)
+
+    # 5. Emit this group's slices as file:group_idx:total_splits:items.
+    for f, idx, total_splits, items in sorted(bins[group - 1][1]):
+        print(f"{f}:{idx}:{total_splits}:{items}")
     PY
     )
-    echo "Group ${GROUP}/${N_GROUPS} runs (${#MY_TESTS[@]} files): ${MY_TESTS[*]}"
+    echo "Group ${GROUP}/${N_GROUPS} slices:"
+    echo "$ASSIGNMENTS"
+
+    # Compile-producer once over every file this group touches (whole files,
+    # no --splits, so the cache covers items on either side of a slice cut).
+    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
 
     pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
       -m "perf" --timeout=60 \
-      --junitxml=pytest-report-blackhole-${GROUP}-compile.xml \
-      "${MY_TESTS[@]}"
+      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
+      "${MY_FILES[@]}"
 
-    for test in "${MY_TESTS[@]}"; do
-      tname="${test%.py}"
+    # Consumer loop: one pytest invocation per slice, board reset before each.
+    while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
+      [ -z "$FILE" ] && continue
+      tname="${FILE%.py}"
+
+      if [ "$TOTAL" = "1" ]; then
+        SPLIT_ARGS=""
+        REPORT_NAME="${tname}-run"
+      else
+        SPLIT_ARGS="--splits ${TOTAL} --group ${GIDX}"
+        REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
+      fi
+
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
-        --junitxml="pytest-report-blackhole-${GROUP}-${tname}-run.xml" \
-        "$test"
-    done
+        $SPLIT_ARGS \
+        --junitxml="pytest-report-blackhole-${GROUP}-${REPORT_NAME}.xml" \
+        "$FILE"
+    done <<< "$ASSIGNMENTS"
 
     junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
       pytest-report-blackhole-${GROUP}-*-run.xml \
