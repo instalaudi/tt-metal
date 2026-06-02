@@ -67,6 +67,8 @@ MATMUL_FORMAT = input_output_formats(
         DataFormat.Float16,
         DataFormat.Float16_b,
         DataFormat.MxFp4,
+        DataFormat.MxFp8P,
+        DataFormat.MxFp8R,
         DataFormat.MxInt8,
         DataFormat.MxInt4,
         DataFormat.MxInt2,
