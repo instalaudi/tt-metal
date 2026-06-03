@@ -88,12 +88,7 @@ void create_tensor_cb(
 namespace {
 
 // Tile-layout path: TILE inputs, fused untilize across N untilize cores per sender
-// (num_untilizers_per_sender, u1..uN); sender is fabric-only.  Per-entry handshake on
-// the writer CBs lets each untilize core feed its sender writer in lockstep, e.g.:
-//   u1 (local_core_id=0): drives c_4/c_5/c_6    (sender writer's first  CB set)
-//   u2 (local_core_id=1): drives c_16/c_17/c_18 (sender writer's second CB set)
-//   ...one 3-CB set per untilizer.
-// Sender writer (RISCV_0) consumes all N CB sets round-robin and fans out via fabric.
+// (num_untilizers_per_sender, u1..uN); sender is fabric-only.
 tt::tt_metal::ProgramDescriptor create_at_tile_layout(
     const DispatchParams& operation_attributes,
     const MeshCoordinate& mesh_coordinate,
@@ -233,13 +228,6 @@ tt::tt_metal::ProgramDescriptor create_at_tile_layout(
     // Per-entry credit, each kept on the consumer's L1 (producer NOC-incs):
     //   data_avail  (sender L1, init=0):                untilize → sender, "entry ready".
     //   space_avail (untilize L1, init=writer_cb_size): sender → untilize, "slot freed".
-    //   Seeding space_avail with the CB depth lets untilize prefill all slots cold-start.
-    // Boot-time address handshake: for each untilizer the sender inline-writes that ring's
-    // three writer-CB base addresses into the untilizer's single cross_addr mailbox (words
-    // 0..2), then noc-incs that untilizer's addr_ready slot. addr_ready/cross_addr are shared
-    // single ids (id scheme detailed below), one per-core slot on each untilizer.
-    // SemaphoreDescriptor takes an explicit .id; add_sema feeds it from a monotonic counter.
-    constexpr uint32_t writer_cb_size = read_batch_size;  // 32 slots — one batch deep
     uint32_t next_sema_id = 0;
     auto add_sema = [&](const CoreRangeSet& crs, uint32_t init_val = 0) -> uint32_t {
         uint32_t id = next_sema_id++;
@@ -247,23 +235,7 @@ tt::tt_metal::ProgramDescriptor create_at_tile_layout(
             .id = id, .core_type = tt::CoreType::WORKER, .core_ranges = crs, .initial_value = init_val});
         return id;
     };
-    // Grid placement is by *consumer*: a semaphore only needs an initialized L1 slot on the
-    // core that waits on it. get_semaphore(id) = sem_l1_base + id*L1_ALIGNMENT is purely
-    // id-based, so a producer's remote noc_semaphore_inc addresses the consumer's slot
-    // regardless of whether the producer reserves a local slot.
-    //
-    // With N untilizers per sender, the id budget is asymmetric:
-    //   data_avail  — ALL N copies coexist on the SENDER (it waits on each ring's credit),
-    //                 so they need N DISTINCT ids, placed on sender_core_grid.
-    //   space_avail — one copy per untilizer, each on a DIFFERENT untilize core; the sender
-    //   addr_ready    addresses untilizer s's slot by (coords, id), so a SINGLE shared id
-    //   cross_addr    suffices for all N (each core has its own private slot at that id).
-    //                 All three live on untilize_core_grid only.
-    //   turn        — baton, one shared id on untilize_core_grid; owner (core_id==0) seeds
-    //                 its own copy to 1 in-kernel.
-    // Total ids = N + 4 (vs 4N+1 if every set got private ids), and the untilize bank stays
-    // constant at 4 regardless of N. The sender inline_dw-writes its three CB base addresses
-    // into each untilizer's single cross_addr mailbox slot (L1_ALIGNMENT = 16B holds 3 addrs).
+
     std::vector<uint32_t> data_avail_semaphore_ids(num_untilizers);
     for (uint32_t s = 0; s < num_untilizers; s++) {
         data_avail_semaphore_ids[s] = add_sema(sender_core_grid);
@@ -343,12 +315,6 @@ tt::tt_metal::ProgramDescriptor create_at_tile_layout(
         /*cb_id=*/tt::CBIndex::c_11,
         "untilize_untilize_output");
     // c_13: metadata scratch (untilize writer builds metadata here before NOC-writing).
-    // Layout: meta_scratch_slots local-path ring slots followed by 1 cross-device scratch slot.
-    //   slots 0..meta_scratch_slots-1: local-path ring (worst-case sized so we never wrap
-    //     within a batch; one noc_async_writes_flushed() at batch end covers source reuse)
-    //   slot meta_scratch_slots:       cross-device-path scratch (per-entry barrier already
-    //     drains the source, so a single slot is enough — kept distinct from the local ring
-    //     to avoid clobbering pending local writes when entries interleave)
     detail::create_tensor_cb(
         desc,
         untilize_core_grid,
@@ -578,14 +544,8 @@ tt::tt_metal::ProgramDescriptor create_at_tile_layout(
     }
 
     // ==================== Sender writer kernel ====================
-    // Tile-layout: no sender reader RISC. The writer (RISCV_0) owns:
-    //   * Startup address handshake to each of the N untilizers (publishes that set's
-    //     route/payload/metadata base L1 addresses, NOC-incs the untilizer's addr_ready).
-    //   * Fabric init + per-entry fabric send.
-    //   * Per-entry direct credit to the untilizer's space_avail after each fabric send.
-    // Per-set CB ids + per-untilizer NOC coords + data_avail ids are passed as RUNTIME args
-    // (they vary per sender / are id-arrays); only writer_cb_size and num_untilizers (needed
-    // to size the kernel's fixed arrays) are compile-time.
+    // Tile-layout: no sender reader RISC.
+    // Writes tokens and metadata via fabric to destination.
     auto writer_defines = fabric_defines;
     writer_defines["IS_TILE_LAYOUT"] = "1";
 

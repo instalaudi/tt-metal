@@ -78,8 +78,8 @@ class TtDispatchModule(LightweightModule):
             experts_per_chip: Number of experts hosted on each destination device.
             num_routed_experts: Total number of routed experts across all devices.
             num_experts_per_tok: Number of experts each token is routed to (top-k).
-            metadata_len: Number of fields in per-token metadata (currently 5:
-                chip, token, topk_idx, routed_expert, weight).
+            metadata_len: Number of fields in per-token metadata (5: chip, token, topk_idx,
+                routed_expert, weight).
             max_dispatch_buffer_token_size: Total token capacity of the flat dispatch
                 buffer per chip. Tokens that would push the total past this cap are
                 silently dropped by the kernel (prevents out-of-bounds DRAM writes).
@@ -90,13 +90,6 @@ class TtDispatchModule(LightweightModule):
             topology: Fabric topology for remote token writes.
             fp8_output: Output dtype for the dispatched buffer.
             num_untilizers_per_sender: Number of untilizer cores per sender (any N >= 1).
-                Untilizers process batches round-robin and share a single offsets[] counter
-                (held on the owner core, core_id=0), advancing page_idx left-to-right under a
-                baton. The sender owns N private writer-CB sets, each polled non-blockingly with
-                its own data_avail credit; space_avail/addr_ready/cross_addr are shared single-id
-                semaphores (one per-core slot each). No upper limit is enforced — large N simply
-                exhausts CB indices (3N sets) or semaphore ids at program build. The layout needs
-                1 + N cores per sender in the same row.
         """
         if fp8_output and "blackhole" not in ttnn.get_arch_name():
             raise ValueError("fp8_output requires Blackhole hardware")
@@ -228,8 +221,6 @@ class TtDispatchModule(LightweightModule):
                 Shape per device: (1, seq_len_per_chip, num_experts_per_tok)
             tt_expert_offsets: Starting token index per source device per expert in the
                 destination device's flat dispatch buffer. Produced by TtMoERoutingSetup.forward().
-                All untilizers share a single offsets[] counter (held on the owner core) and
-                grow page_idx left-to-right under a baton; no per-expert histogram is needed.
                 Shape per device: (1, num_routed_experts)
             tt_expert_dispatch_table: Maps each expert ID to the destination chip ID within the
                 dispatch group. Produced by shard_expert_dispatch_table().
@@ -246,20 +237,6 @@ class TtDispatchModule(LightweightModule):
                 Shape per device: (1, 1, max_dispatch_buffer_token_size, metadata_len=5),
                 int32, ROW_MAJOR.
                 Fields per token: [linearized_mesh_coord, token_idx, topk_idx, routed_expert, weight].
-
-                INVARIANT: dispatched_buffer[i] and metadata[i] must always describe the same
-                original token. TtCombineModule iterates i in lockstep — it reads expert_output[i]
-                (dispatched_buffer[i] after expert processing) and metadata[i] together to
-                reconstruct the origin device and token index, then scatters the weighted result
-                back. There is no secondary index structure.
-
-                With N untilizers (round-robin by batch): each untilizer must write the token
-                embedding and its metadata to the same write_pos it computed. page_idx comes from
-                a single shared offsets[] counter (held on the owner core) that all untilizers
-                advance left-to-right under a baton, so token blocks are packed densely in
-                lock-acquisition order. Both local (NOC) and remote (fabric) writes target the
-                same write_pos for token and metadata — the address is embedded in each packet
-                by the sending untilizer core.
         """
         logger.debug(f"[TtDispatchModule.forward] INPUT SHAPES:")
         logger.debug(f"  x.shape={x.shape}")

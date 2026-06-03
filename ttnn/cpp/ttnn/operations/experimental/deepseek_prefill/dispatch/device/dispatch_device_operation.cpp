@@ -65,11 +65,6 @@ void DispatchDeviceOperation::validate_on_program_cache_miss(
         !operation_attributes.output_mem_config.is_sharded(),
         "Output memory config must be DRAM interleaved, not sharded");
 
-    // num_untilizers_per_sender is now general: the reader uses a baton-ring over a shared
-    // offsets[] counter, and the sender owns N private writer-CB sets each with its own
-    // data_avail credit (space_avail/addr_ready/cross_addr are shared single-id semaphores
-    // since each untilizer lives on its own core). No upper limit is enforced here — large N
-    // simply runs out of CB indices (3N sets) or semaphore ids and fails at program build.
     TT_FATAL(
         operation_attributes.num_untilizers_per_sender >= 1,
         "num_untilizers_per_sender must be >= 1; got {}.",

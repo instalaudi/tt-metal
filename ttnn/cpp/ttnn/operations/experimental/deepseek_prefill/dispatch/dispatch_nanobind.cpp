@@ -43,10 +43,8 @@ void bind_dispatch(nb::module_& mod) {
                 Shape per device: (1, seq_len_per_chip, num_experts_per_tok).
             indices_tensor (ttnn.Tensor): Top-k expert indices for each token.
                 Shape per device: (1, seq_len_per_chip, num_experts_per_tok).
-            expert_offsets_tensor (ttnn.Tensor): Starting token index per source device per
-                expert in the destination device's flat dispatch buffer. All untilizers share
-                a single offsets[] counter (held on the owner core) and grow page_idx
-                left-to-right under a baton; no per-expert histogram is needed.
+            expert_offsets_tensor (ttnn.Tensor): Starting token index per source device per expert
+                in the destination device's flat dispatch buffer.
                 Shape per device: (1, num_routed_experts).
             expert_dispatch_table_tensor (ttnn.Tensor): Maps each expert ID to the destination
                 chip ID within the dispatch group. Values >= 0 are destination chip IDs; -1
@@ -58,7 +56,7 @@ void bind_dispatch(nb::module_& mod) {
             experts_per_chip (int): Number of experts hosted on each destination device.
             num_routed_experts (int): Total number of routed experts across all devices.
             num_experts_per_tok (int): Number of experts each token is routed to (top-k).
-            metadata_len (int): Number of fields per token in the metadata buffer (currently 5:
+            metadata_len (int): Number of fields per token in the metadata buffer (5:
                 linearized_mesh_coord, token_idx, topk_idx, routed_expert, weight).
             max_dispatch_buffer_token_size (int): Total token capacity of the flat dispatch
                 buffer per chip (shared across all local experts via dynamic offsets).
@@ -77,10 +75,7 @@ void bind_dispatch(nb::module_& mod) {
                 (DRAM allocated as UINT8). Requires TILE input layout, not supported on
                 Wormhole_B0. Defaults to False.
             num_untilizers_per_sender (int, optional): Number of untilize cores per
-                sender on the tile-layout path. Any N >= 1: untilizers share a single
-                offsets[] counter via a baton-ring, and the sender owns N private writer-CB
-                sets each with its own data_avail credit. No upper limit is enforced; large
-                N exhausts CB indices or semaphore ids at program build. Defaults to 2.
+                sender on the tile-layout path.
 
         Returns:
             Tuple[ttnn.Tensor, ttnn.Tensor]:

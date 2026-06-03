@@ -5,34 +5,8 @@
 //
 // Untilize core RISCV_0 — data movement.
 //
-// At startup: receive the L1 base addresses of the owning sender's writer CBs
-// (c_4/c_5/c_6) via addr-handshake semaphores written by the sender's writer RISC
-// (RISCV_0 — tile-layout has no sender reader RISC).
-//
-// Per batch: drain the per-batch route plan published by the reader (this same core,
-// RISCV_1) on c_14 and execute the data movement:
-//
-//   * Local entries: noc_async_write_page payload + metadata directly to DRAM.
-//   * Cross-device entries: per-entry into sender writer CBs (c_4/c_5/c_6, writer_cb_size
-//     slots deep — = read_batch_size = 32, one batch worth).
-//     Synchronization:
-//       data_avail  (sender L1, init=0):              untilize NOC-incs per entry written.
-//       space_avail (this core's L1, init=writer_cb_size): sender writer NOC-incs per entry
-//         that has been fabric-sent (slot free to overwrite). The full-depth seed lets this
-//         core prefill all slots before the first credit lands.
-//     Per-data-entry steps:
-//       1. noc_semaphore_wait_min(local space_avail, produced + 1)
-//       2. slot = produced % writer_cb_size
-//       3. Build route_info[4] in local L1 scratch (c_15, 16B), then one noc_async_write
-//          of 16B → sender c_4 slot [route,distance,page_idx,0]
-//       4. noc_async_write payload → sender c_5 slot
-//       5. Build metadata in c_13, noc_async_write metadata → sender c_6 slot
-//       6. noc_async_write_barrier (no atomic_barrier — no atomics, only async writes)
-//       7. noc_semaphore_inc(sender data_avail, 1)
-//       8. produced++
-//
-// After the last cross-device entry: write ROUTE_INFO_SENTINEL into the next available
-// slot. Sender writer sees SENTINEL and exits the fabric send loop.
+// Responsible for writing tokens to local DRAM or
+// delegate them to the sender core if fabric write is needed.
 //
 
 #include <cstdint>
@@ -50,8 +24,6 @@ constexpr uint32_t ROUTE_INFO_SENTINEL = 0xFFFFFFFF;
 constexpr uint32_t PLAN_FLAG_LOCAL = 0x1u;
 constexpr uint32_t PLAN_FLAG_END = 0x80000000u;
 constexpr uint32_t PLAN_ENTRY_U32S = 8;
-// Transaction ID for cross-device NOC writes — lets the per-entry barrier wait only on
-// the c_4/c_5/c_6 writes for this entry, while in-flight local DRAM writes keep flying.
 constexpr uint32_t TRID_NON_LOCAL_WRITE = 1;
 
 void kernel_main() {
@@ -114,17 +86,11 @@ void kernel_main() {
         reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_semaphore(space_avail_semaphore_id));
 
     uint32_t metadata_scratch_addr = get_write_ptr(cb_metadata_scratch_id);
-    // Cross-device entries get a dedicated scratch slot past the local ring so their
-    // per-entry barrier doesn't have to fight with in-flight local NoC reads of slot 0.
     uint32_t xdev_metadata_scratch_addr = metadata_scratch_addr + meta_scratch_slots * aligned_metadata_page_size;
     uint32_t route_info_scratch_addr = get_write_ptr(cb_route_info_scratch_id);
     volatile tt_l1_ptr uint32_t* route_info_scratch =
         reinterpret_cast<volatile tt_l1_ptr uint32_t*>(route_info_scratch_addr);
-    // Per-entry CB credits: sender writer NOC-incs space_avail per entry consumed by fabric.
-    // Before producing slot N (= produced_count), wait for space_avail >= produced_count + 1.
     uint32_t produced_count = 0;
-    // Per-batch local-entry index into the metadata scratch ring (meta_scratch_slots deep,
-    // sized for worst-case local entries per batch). Reset after the batch-end flush.
     uint32_t local_count = 0;
 
     DPRINT_DISPATCH(

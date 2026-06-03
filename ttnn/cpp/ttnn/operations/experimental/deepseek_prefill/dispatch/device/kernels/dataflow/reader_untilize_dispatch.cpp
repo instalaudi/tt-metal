@@ -3,42 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //
-// Untilize core RISCV_1 — input prefetch + per-token routing.
-//
-// Each sender owns N untilize cores. They share the same expert subset (filtered via
-// dispatch_core_idx & core_mask) and split work by batch, round-robin: batch i is handled
-// by core i % total_workers.
-//
-// offsets[] is a SINGLE shared counter array living on the owner (core_id==0) of the
-// sender group. All cores grow page_idx left→right from the same offsets[e]. Concurrent
-// access is serialized by a baton that circulates in global batch order: a core waits on
-// its own turn semaphore, assigns page_idx for its batch (pulling/pushing the owner's
-// offsets[] for non-owners; owner edits in place), then signals the core that owns the
-// next global batch. The baton is both the mutex and the ordering — no opposite-ends trick,
-// no per-expert histogram needed.
-//
-// At startup: only the owner loads tt_expert_offsets[] into c_3; every core loads the
-// expert dispatch_table[] into c_9 (read-only). The owner seeds its turn semaphore to 1
-// so batch 0 (always owned by core 0) starts without waiting.
-//
-// Per batch:
-//   1. Signal compute to untilize this batch.
-//   2. Stream tiled input from DRAM → c_0.
-//   3. Read this batch's indices and weights pages from DRAM → c_1, c_2.
-//   4. Walk each token's top-k:
-//        * filter out experts not handled by this sender (core_mask),
-//        * filter out experts with dispatch_table == -1,
-//        * compute page_idx from the local offsets[expert] counter,
-//        * classify local vs cross-device, record route/distance for cross-device.
-//      Build the per-batch route plan into c_14.
-//   5. cb_push_back(c_14) — writer RISC (this same core, RISCV_0) drains the plan
-//      and executes the data movement (NOC → DRAM for local, per-entry push into
-//      this core's owning sender CB set — c_4/c_5/c_6 for u1, c_16/c_17/c_18 for
-//      u2, writer_cb_size slots deep — for cross-device).
-//
-// After the last batch: push a single sentinel entry on c_14 so the writer
-// knows to forward the final ROUTE_INFO_SENTINEL to the sender.
-//
+// Reader kernel for untilizer cores.
+// Reads input, indices, weights and builds a per-batch routing plan.
+// Building the routing plan requires for the untilizer cores turn
+// to modify the offsets[] tensor.
+// Repeats this process until all batches are processed.
 
 #include <cstdint>
 #include "api/dataflow/dataflow_api.h"
@@ -254,9 +223,6 @@ void kernel_main() {
         uint32_t entry_count = 0;
         uint32_t entry_off = 8;  // entries start at u32 offset 8 (32B header)
 
-        // Baton acquire: wait our turn, then pull the shared offsets[] from the owner.
-        // The offset assignment runs under the baton; the expensive DRAM reads above are
-        // outside it. (Owner edits its copy in place — no pull needed.)
         DPRINT_DISPATCH(
             "[R s={} c={}] b={} WAIT baton (turn_sem>={}, have={})\n",
             (uint32_t)dispatch_core_idx,
@@ -330,8 +296,6 @@ void kernel_main() {
             }
         }
 
-        // Baton release: push updated offsets[] back to the owner (non-owner only; owner
-        // edited in place), then hand the baton to the core owning the next global batch.
         if constexpr (!IS_OWNER) {
             noc_async_write(offsets_base_addr, owner_offsets_noc_addr, offsets_bytes);
             noc_async_write_barrier();

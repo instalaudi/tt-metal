@@ -5,17 +5,8 @@
 //
 // Sender RISCV_0 kernel — fabric writer.
 //
-// Tile layout (IS_TILE_LAYOUT): per-entry pipeline with no sender reader RISC. This
-// kernel owns:
-//   1. Startup address handshake to the untilize core (publishes c_4/c_5/c_6 base
-//      L1 addresses, then NOC-incs untilize's addr_ready semaphore).
-//   2. Fabric init / send.
-//   3. Per-entry direct-consume of writer CBs (c_4/c_5/c_6, writer_cb_size slots each):
-//        - noc_semaphore_wait_min(data_avail, consumed+1)
-//        - read route_info[0] at slot = consumed % writer_cb_size
-//        - ROUTE_INFO_SENTINEL: break.
-//        - regular: fabric-send payload + metadata from the slot; flush; NOC-inc
-//          untilize's space_avail directly so the slot becomes refillable.
+// Tile layout (IS_TILE_LAYOUT): sends tokens and metadata via fabric to dst.
+// Reads tokens and metadata from corresponding untilizer CBs.
 //
 // Row-major layout (no IS_TILE_LAYOUT): standard cb_wait_front / cb_pop_front on
 // c_4 / c_5 / c_6 pushed by the row-major sender reader.
@@ -109,11 +100,8 @@ void kernel_main() {
     constexpr auto dispatch_table_args = TensorAccessorArgs<metadata_args.next_compile_time_args_offset()>();
 
 #ifdef IS_TILE_LAYOUT
-    // Writer-only tile-layout extras appended after the shared TensorAccessorArgs prefix.
     constexpr uint32_t writer_extra_args_base = dispatch_table_args.next_compile_time_args_offset();
     constexpr uint32_t writer_cb_size = get_compile_time_arg_val(writer_extra_args_base + 0);
-    // N untilize cores feed this sender; sizes the per-ring arrays below. Each ring's CB ids,
-    // untilizer NOC coords, and data_avail id arrive as runtime args (6 per ring).
     constexpr uint32_t num_untilizers = get_compile_time_arg_val(writer_extra_args_base + 1);
     constexpr uint32_t route_info_slot_stride = l1_alignment;
 #endif
@@ -140,14 +128,10 @@ void kernel_main() {
     uint32_t exit_semaphore_address = get_arg_val<uint32_t>(rt_args_idx++);
 
 #ifdef IS_TILE_LAYOUT
-    // Shared single-id semaphores: every untilizer has its own per-core slot at these ids, so one
-    // id each covers all N rings (cross_addr is the 16B mailbox holding 3 base addrs at words 0-2).
     uint32_t addr_ready_semaphore_id = get_arg_val<uint32_t>(rt_args_idx++);
     uint32_t cross_addr_semaphore_id = get_arg_val<uint32_t>(rt_args_idx++);
     uint32_t space_avail_semaphore_id = get_arg_val<uint32_t>(rt_args_idx++);
-    // Per-ring runtime args: num_untilizers groups of {route_cb, payload_cb, metadata_cb,
-    // untilize_noc_x, untilize_noc_y, data_avail_id}. data_avail is per-ring (all N coexist on
-    // this sender); the rest index the matching untilizer core for the shared semaphores.
+
     uint32_t ring_route_cb[num_untilizers];
     uint32_t ring_payload_cb[num_untilizers];
     uint32_t ring_meta_cb[num_untilizers];
@@ -179,11 +163,6 @@ void kernel_main() {
         dispatch_devices);
 
 #ifdef IS_TILE_LAYOUT
-    // ---- Address handshake: publish each ring's three CB base L1 addresses to its untilizer ----
-    // addr_ready / cross_addr are shared ids, so get_semaphore() gives the same L1 offset on every
-    // untilizer; we target untilizer s's own slot via its NOC coords. The three base addresses go
-    // straight into untilizer s's cross_addr mailbox (words [0],[1],[2]) with inline_dw writes —
-    // no sender-side source buffer. ring_*_base[] are kept for the drain loop below.
     uint32_t ring_route_base[num_untilizers];
     uint32_t ring_payload_base[num_untilizers];
     uint32_t ring_meta_base[num_untilizers];
@@ -241,9 +220,6 @@ void kernel_main() {
     const auto metadata_addr_gen = TensorAccessor(metadata_args, metadata_tensor_address);
 
 #ifdef IS_TILE_LAYOUT
-    // Per-ring drain state. data_avail is each ring's private credit, read locally on the sender
-    // (the producer untilizer remote-incs it). space_avail is the shared id on every untilizer;
-    // we credit untilizer s's own slot by its NOC coords after fabric-sending one of its entries.
     volatile tt_l1_ptr uint32_t* ring_data_avail_ptr[num_untilizers];
     uint64_t ring_space_avail_noc[num_untilizers];
     uint32_t consumed[num_untilizers];
@@ -258,13 +234,7 @@ void kernel_main() {
     }
 
     DPRINT_DISPATCH("[SND] drain loop start (rings={})\n", num_untilizers);
-    // Non-blocking poll across all N rings: consume whichever ring currently has data ready, never
-    // blocking on a single one. The reader-side baton serializes the untilizers in global batch
-    // order, so a strictly-ordered blocking drain can deadlock — if ring A fills its CB while the
-    // next entry belongs to a not-yet-produced (baton-gated) ring B, blocking on B stalls A's drain
-    // → A's CB stays full → A's reader can't pass the baton → B never produces. Polling every ring
-    // keeps each drainable one flowing. Each entry carries its own page_idx (route_info[2]), so
-    // consumption order has no effect on placement in the output buffer.
+
     while (num_done < num_untilizers) {
         for (uint32_t s = 0; s < num_untilizers; s++) {
             if (done[s]) {
