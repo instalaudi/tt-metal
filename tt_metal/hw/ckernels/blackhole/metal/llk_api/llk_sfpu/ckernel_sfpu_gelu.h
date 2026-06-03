@@ -106,18 +106,13 @@ sfpi_inline sfpi::vFloat x_times_exp_negative_tail(sfpi::vFloat x, sfpi::vFloat 
 // Three active regions (plus zero default):
 //   x >= 2.78125:          Identity (result = x)
 //   -3.125 <= x < 2.78125: Core CDF polynomial (degree-15 in u=x²)
-//   -13.1875 < x < -3.125: Inline Cody-Waite exp with correction polynomial
-//   x <= -13.1875:          Zero (BF16 natural saturation)
+//   -5.5 < x < -3.125:     Moroz exp_21f with correction polynomial
+//   x <= -5.5:              Zero (matches torch.nn.functional.gelu float32 saturation)
 //
-// The exp region uses inline Cody-Waite range reduction instead of the library
-// _sfpu_exp_f32_accurate_ call, skipping special-case checks (no overflow/
-// underflow/NaN possible in the known input range) and reducing Taylor degree
-// from 7 to 5. The correction factor (replacing the asymptotic Mills ratio
-// 1 - 1/x² + 3/x⁴ - ...) is a degree-4 minimax polynomial in x, fitted to
-// the TRUE erfc-based function. This eliminates the reciprocal call and its
-// LUT init entirely.
-//
-// Saturation thresholds verified by exhaustive BF16 sweep with RNE rounding.
+// The outer saturation at -5.5 matches where torch's float32 erff returns exactly
+// -1.0 (erfc(|x|/√2) falls below float32 half-ULP at 1.0 = 2^-24 ≈ 5.96e-8),
+// so torch.gelu gives 0. Our Moroz exp path is only used in (-5.5, -3.125) where
+// float32 erfc is still representable and the reference is non-zero.
 // =============================================================================
 
 // Degree-15 CDF polynomial for Phi(x) over [-3.125, 2.78125]
@@ -150,16 +145,16 @@ constexpr float GELU_EXP_CORR_C4 = 1.0058581740e-05f;
 // Forward GELU Evaluation with CDF Polynomial Approximation
 // GELU(x) = x * Phi(x) where Phi is approximated piecewise
 sfpi_inline sfpi::vFloat calculate_gelu_piecewise(sfpi::vFloat x) {
-    sfpi::vFloat result = sfpi::vConst0;  // Default: 0 for x <= -13.1875
+    sfpi::vFloat result = sfpi::vConst0;  // Default: 0 for x <= -5.5
     sfpi::vFloat x2 = x * x;              // Hoisted: used by both core CDF and exp regions
 
     // v_if/v_and narrowing pattern: start with widest region, progressively
     // narrow the mask. Each v_and overwrites the result for the narrowed set.
     // This avoids separate branch mask setup per region (v_elseif).
-    v_if(x > -13.1875f) {
-        // Exp-based region (-13.1875, -3.125): exp(-x²/2) · P(x)
+    v_if(x > -5.5f) {
+        // Exp-based region (-5.5, -3.125): exp(-x²/2) · P(x)
         // P(x) is a degree-4 correction polynomial fitted to the TRUE function
-        // GELU(x)·exp(x²/2) via minimax approximation over x ∈ (-13.1875, -3.125).
+        // GELU(x)·exp(x²/2) via minimax approximation over x ∈ (-5.5, -3.125).
         //
         // Uses Moroz exp_21f instead of Cody-Waite range reduction.
         // The intermediate t = -x²/2 is folded into the log2 constant,
