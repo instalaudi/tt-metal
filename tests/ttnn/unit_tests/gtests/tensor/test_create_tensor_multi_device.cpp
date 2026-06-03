@@ -393,6 +393,15 @@ TEST_F(MultiDeviceTensorCreationTest, Arange) {
 }
 
 TEST_F(MultiDeviceTensorCreationTest, CopyTensorOverH2DSocket_Uint32_RowMajor_Dram) {
+    // Single-device round-trip helper: builds a non-distributed host/device tensor and reads it
+    // back with to_vector(), which can only collapse to one buffer on a 1-device mesh. On a
+    // multi-device allocation (e.g. a Galaxy) create_device_tensor spreads the tensor across the
+    // mesh and the read-back FATALs. The CopyTensorOverH2DSocket_MultiDevice_* tests cover the
+    // multi-device case; skip the single-device sweep when the mesh has more than one device.
+    if (this->mesh_device_->num_devices() != 1) {
+        GTEST_SKIP() << "single-device socket copy requires a 1-device mesh; got " << this->mesh_device_->num_devices()
+                     << " devices";
+    }
     // Per-row physical size for ROW_MAJOR UINT32 with innermost dim 640: 640 * 4 = 2560 B.
     // Each (shape, scratch_cb_size, fifo) tuple below exercises a different code path in the
     // chunk picker. The FIFO is sized generously (>= 2 * socket_page_size) so the host can
@@ -429,6 +438,12 @@ TEST_F(MultiDeviceTensorCreationTest, CopyTensorOverH2DSocket_Uint32_RowMajor_Dr
 }
 
 TEST_F(MultiDeviceTensorCreationTest, CopyTensorOverH2DSocket_Uint32_RowMajor_Dram_Stress) {
+    // Single-device round-trip helper (see CopyTensorOverH2DSocket_Uint32_RowMajor_Dram): skip on
+    // multi-device meshes, where the non-distributed read-back path cannot collapse to one buffer.
+    if (this->mesh_device_->num_devices() != 1) {
+        GTEST_SKIP() << "single-device socket copy requires a 1-device mesh; got " << this->mesh_device_->num_devices()
+                     << " devices";
+    }
     // Move MB-scale data through every interesting (volume, chunk-size, page-size) combination.
     // Each case asserts byte-exact round-trip, so this also catches drift in the chunking math
     // and early-release ordering at scale.
