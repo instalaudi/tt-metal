@@ -149,7 +149,6 @@ tt::tt_metal::ProgramDescriptor ReduceDeviceOperation::ReduceMultiCoreWProgramFa
     }
 
     if (use_sfpu_reduce_path) {
-        reduce_defines["REDUCE_FORMAT"] = a.dtype() == DataType::INT32 ? "DataFormat::Int32" : "DataFormat::Float32";
         reduce_defines["REDUCE_SFPU_PATH"] = "1";
     }
 
@@ -187,7 +186,7 @@ tt::tt_metal::ProgramDescriptor ReduceDeviceOperation::ReduceMultiCoreWProgramFa
         post_mul_scaler_bits,       // packed fp32 user scalar (only used if REDUCE_POST_MUL is set)
     };
 
-    // reduce.cpp is REDUCE_FORMAT-aware; MIN uses -MAX(-x) in reduce_w_neg.
+    // MIN on Int32/Float32 uses -MAX(-x) in reduce_w_neg.
     const std::string compute_kernel =
         std::string("ttnn/cpp/ttnn/operations/reduction/generic/device/kernels/compute/reduce") +
         (operation_attributes.negate ? "_w_neg" : "") + ".cpp";
