@@ -1,8 +1,8 @@
-# ttsim release 1.6.1
+# ttsim release 1.7.0
 
 ttsim_repo='https://github.com/tenstorrent/ttsim'
-ttsim_version='1.6.1'
+ttsim_version='1.7.0'
 ttsim_tag="v${ttsim_version}"
 ttsim_hashtype='sha256'
-ttsim_wh_so_hash='e195665dbccef4b738ec9a447a9d5c2708c53d50b62600617e05db6cb353ed1e'
-ttsim_bh_so_hash='c070f50c8aee8653b11b77d9deea00afffcfeeadab7b6442412be958b681fab2'
+ttsim_wh_so_hash='015b2e475292b63aab449df6ff5c64febfbd01ed718c40cbe45e5319c1ade15f'
+ttsim_bh_so_hash='7916d77eb6ddcf576060961a6c34c017d893ddb15a57d463f1c6a5a76ca1434e'
