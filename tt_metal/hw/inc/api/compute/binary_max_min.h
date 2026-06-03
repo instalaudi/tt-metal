@@ -58,6 +58,7 @@ ALWI void binary_max_int32_tile_init() { MATH((llk_math_eltwise_binary_sfpu_bina
  * | odst           | The index of the tile in DST register buffer to use as output         | uint32_t | Must be less than the size of the DST register buffer | True     |
  */
 // clang-format on
+#ifndef ARCH_QUASAR
 ALWI void binary_max_uint32_tile(uint32_t idst0, uint32_t idst1, uint32_t odst) {
     MATH((llk_math_eltwise_binary_sfpu_binary_max_uint32<APPROX>(idst0, idst1, odst)));
 }
@@ -66,6 +67,7 @@ ALWI void binary_max_uint32_tile(uint32_t idst0, uint32_t idst1, uint32_t odst) 
  * Please refer to documentation.
  */
 ALWI void binary_max_uint32_tile_init() { MATH((llk_math_eltwise_binary_sfpu_binary_max_uint32_init())); }
+#endif
 
 // clang-format off
 /**
@@ -142,6 +144,7 @@ ALWI void binary_min_int32_tile_init() { MATH((llk_math_eltwise_binary_sfpu_bina
  * | odst           | The index of the tile in DST register buffer to use as output         | uint32_t | Must be less than the size of the DST register buffer | True     |
  */
 // clang-format on
+#ifndef ARCH_QUASAR
 ALWI void binary_min_uint32_tile(uint32_t idst0, uint32_t idst1, uint32_t odst) {
     MATH((llk_math_eltwise_binary_sfpu_binary_min_uint32<APPROX>(idst0, idst1, odst)));
 }
@@ -150,6 +153,7 @@ ALWI void binary_min_uint32_tile(uint32_t idst0, uint32_t idst1, uint32_t odst) 
  * Please refer to documentation.
  */
 ALWI void binary_min_uint32_tile_init() { MATH((llk_math_eltwise_binary_sfpu_binary_min_uint32_init())); }
+#endif
 
 // clang-format off
 /**

@@ -42,6 +42,12 @@ inline void _init_binary_max_min_()
         .dest = {.incr = 2},
     }
         .set(ADDR_MOD_6, csr_read<CSR::TRISC_ID>());
+
+    // Prime the CC stack to fully-enabled before the first SFPSETCC. At boot the CC
+    // stack holds an undefined lane mask; without this the correction SFPSWAP's
+    // SFPSETCC AND-s into that mask, gating the swap on the wrong lanes and inverting
+    // the min/max result. Matches the SFPENCC sfpi emits at every v_endif (EI_RI / IMM12_BOTH).
+    TTI_SFPENCC(sfpi::SFPENCC_IMM12_BOTH, sfpi::SFPENCC_MOD1_EI_RI);
 }
 
 // Unified element-wise max/min over two Dest tile regions.

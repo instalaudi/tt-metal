@@ -13,3 +13,11 @@ inline void _llk_math_eltwise_binary_sfpu_params_(F&& sfpu_func, std::uint32_t d
 {
     _llk_math_eltwise_sfpu_params_(std::forward<F>(sfpu_func), dst_tile_index, std::forward<ARGS>(args)...);
 }
+
+template <bool APPROXIMATE, class F, class... ARGS>
+inline void _llk_math_eltwise_binary_sfpu_params_(F&& sfpu_func, std::uint32_t dst_tile_index, VectorMode vector_mode, ARGS&&... args)
+{
+    _llk_math_eltwise_sfpu_start_(dst_tile_index);
+    _llk_math_eltwise_sfpu_apply_vector_mode_(std::forward<F>(sfpu_func), vector_mode, std::forward<ARGS>(args)...);
+    _llk_math_eltwise_sfpu_done_();
+}

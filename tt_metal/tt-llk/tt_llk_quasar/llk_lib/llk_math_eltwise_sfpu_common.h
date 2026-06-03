@@ -43,6 +43,49 @@ inline void _llk_math_eltwise_sfpu_init_()
     _llk_math_sfpu_init_();
 }
 
+template <typename Callable, typename... Args>
+inline __attribute__((always_inline)) void _llk_math_eltwise_sfpu_apply_vector_mode_(Callable&& sfpu_func, VectorMode vector_mode, Args&&... args)
+{
+    if (vector_mode == VectorMode::R)
+    {
+        // Face0 + Face1 (row vector)
+#pragma GCC unroll 0
+        for (int face = 0; face < 2; face++)
+        {
+            std::forward<Callable>(sfpu_func)(std::forward<Args>(args)...);
+            _llk_math_eltwise_sfpu_inc_dst_face_addr_();
+        }
+        // Skip Face2 + Face3
+        _llk_math_eltwise_sfpu_inc_dst_face_addr_();
+        _llk_math_eltwise_sfpu_inc_dst_face_addr_();
+    }
+    else if (vector_mode == VectorMode::C)
+    {
+        // Face0 + Face2 (column vector)
+#pragma GCC unroll 0
+        for (int face = 0; face < 2; face++)
+        {
+            std::forward<Callable>(sfpu_func)(std::forward<Args>(args)...);
+            _llk_math_eltwise_sfpu_inc_dst_face_addr_();
+            _llk_math_eltwise_sfpu_inc_dst_face_addr_();
+        }
+    }
+    else if (vector_mode == VectorMode::RC)
+    {
+        // All 4 faces
+#pragma GCC unroll 0
+        for (int face = 0; face < 4; face++)
+        {
+            std::forward<Callable>(sfpu_func)(std::forward<Args>(args)...);
+            _llk_math_eltwise_sfpu_inc_dst_face_addr_();
+        }
+    }
+    else
+    {
+        std::forward<Callable>(sfpu_func)(std::forward<Args>(args)...);
+    }
+}
+
 template <class F, class... ARGS>
 inline void _llk_math_eltwise_sfpu_params_(F&& sfpu_func, std::uint32_t dst_tile_index, ARGS&&... args)
 {
