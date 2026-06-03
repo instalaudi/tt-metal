@@ -29,7 +29,7 @@ void read_block_from_dram(
     for (uint32_t h = 0; h < block_h_t; ++h) {
         uint32_t tile_id = block_tile_id + h * tensor_width_in_tiles;
         for (uint32_t w = 0; w < block_w_t; ++w) {
-            noc_async_read_tile(tile_id + w, s1, l1_write_addr);
+            noc_async_read_page(tile_id + w, s1, l1_write_addr);
             l1_write_addr += tile_size_bytes;
         }
     }
@@ -111,7 +111,7 @@ void kernel_main() {
     constexpr const uint32_t in1_tile_hw = get_tile_hw(cb_id_in1);
     constexpr uint32_t in1_single_tile_size_bytes = get_tile_size(cb_id_in1);
     constexpr DataFormat in1_data_format = get_dataformat(cb_id_in1);
-    const auto s1 = TensorAccessor(src_args, in1_tensor_addr, in1_single_tile_size_bytes);
+    const auto s1 = TensorAccessor(src_args, in1_tensor_addr);
 
     uint32_t in1_shard_width_offset_bytes = 0;
     uint32_t in1_dram_shard_block_size_bytes = 0;

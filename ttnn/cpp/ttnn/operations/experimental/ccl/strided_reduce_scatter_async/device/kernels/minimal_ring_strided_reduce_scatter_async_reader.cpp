@@ -102,7 +102,7 @@ void kernel_main() {
 #else
     constexpr auto input_tensor_args = TensorAccessorArgs<ct_idx>();
     constexpr uint32_t ct_offset = input_tensor_args.num_compile_time_args();
-    auto input_tensor_addrgen = TensorAccessor(input_tensor_args, input_tensor_address, page_size);
+    auto input_tensor_addrgen = TensorAccessor(input_tensor_args, input_tensor_address);
 #endif
 
 #ifdef INTERMEDIATE_IS_SHARDED
@@ -122,7 +122,7 @@ void kernel_main() {
     arg_idx += intermediate_rt_increment;
 #else
     constexpr auto intermediate_tensor_args = TensorAccessorArgs<ct_idx + ct_offset>();
-    auto intermediate_tensor_addrgen = TensorAccessor(intermediate_tensor_args, intermediate_tensor_address, page_size);
+    auto intermediate_tensor_addrgen = TensorAccessor(intermediate_tensor_args, intermediate_tensor_address);
 #endif
 #ifdef FUSE_MM_OP_SIGNALER
     size_t mm_op_ready_sem = get_semaphore(get_arg_val<uint32_t>(arg_idx++));
@@ -148,8 +148,8 @@ void kernel_main() {
     constexpr auto addcmul_a_tensor_args = TensorAccessorArgs<ct_idx_addcmul_base + 2>();
     constexpr uint32_t ct_offset_a = addcmul_a_tensor_args.num_compile_time_args();
     constexpr auto addcmul_b_tensor_args = TensorAccessorArgs<ct_idx_addcmul_base + 2 + ct_offset_a>();
-    auto addcmul_a_addrgen = TensorAccessor(addcmul_a_tensor_args, addcmul_a_address, page_size);
-    auto addcmul_b_addrgen = TensorAccessor(addcmul_b_tensor_args, addcmul_b_address, page_size);
+    auto addcmul_a_addrgen = TensorAccessor(addcmul_a_tensor_args, addcmul_a_address);
+    auto addcmul_b_addrgen = TensorAccessor(addcmul_b_tensor_args, addcmul_b_address);
     // a tile index: batch * (mm_cores_y * slice_Ht_per_core * slice_Wt) + slice_row * slice_Wt + col_in_slice
     // b tile index (broadcast):     batch * slice_Wt + col_in_slice  (b has 1 row per batch)
     // b tile index (non-broadcast): same as a  (b has full N rows per batch)
@@ -283,10 +283,10 @@ void kernel_main() {
                                         slice_row, col_in_slice, actual_slice_idx, slice_Wt, input_tensor_Wt);
                                     const uint32_t input_tile_id = global_tile_idx + batch_offset;
                                     noc_async_read(
-                                        get_noc_addr(input_tile_id, input_tensor_addrgen), l1_write_addr, page_size);
+                                        input_tensor_addrgen.get_noc_addr(input_tile_id), l1_write_addr, page_size);
                                     if (do_reduce) {
                                         noc_async_read(
-                                            get_noc_addr(global_tile_idx, intermediate_tensor_addrgen),
+                                            intermediate_tensor_addrgen.get_noc_addr(global_tile_idx),
                                             intermediate_l1_write_addr,
                                             page_size);
                                     }
@@ -301,11 +301,11 @@ void kernel_main() {
                                             b * addcmul_a_batch_pages + slice_row * slice_Wt + col_in_slice;
 #endif
                                         noc_async_read(
-                                            get_noc_addr(a_tile_idx, addcmul_a_addrgen),
+                                            addcmul_a_addrgen.get_noc_addr(a_tile_idx),
                                             addcmul_a_l1_write_addr,
                                             page_size);
                                         noc_async_read(
-                                            get_noc_addr(b_gate_idx, addcmul_b_addrgen),
+                                            addcmul_b_addrgen.get_noc_addr(b_gate_idx),
                                             addcmul_b_l1_write_addr,
                                             page_size);
                                     }

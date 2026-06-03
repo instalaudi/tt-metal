@@ -6,8 +6,7 @@
 
 #include <cmath>
 #include <cstring>
-#include <functional>
-#include <iomanip>
+#include <fstream>
 #include <string>
 #include <string_view>
 
@@ -19,170 +18,24 @@
 
 #include "fmt/base.h"
 #include "hostdevcommon/dprint_common.h"
-#include "hostdevcommon/kernel_structs.h"
+#include "hostdev/device_print_structures.h"
 #include "tt_backend_api_types.hpp"
+
+#include "llrt/tt_elffile.hpp"
 
 #include "dwarf.h"
 #include "libdwarf.h"
 
-using std::setw;
 using std::string;
-using std::to_string;
 using namespace std::literals;
 
 namespace tt::tt_metal {
-
-DPrintParser::DPrintParser(std::string line_prefix) : line_prefix_(std::move(line_prefix)) {}
-
-// Helper function implementations (from dprint_server.cpp anonymous namespace)
 
 inline float bfloat16_to_float(uint16_t bfloat_val) {
     uint32_t uint32_data = ((uint32_t)bfloat_val) << 16;
     float f;
     std::memcpy(&f, &uint32_data, sizeof(f));
     return f;
-}
-
-void DPrintParser::AssertSize(uint8_t sz, uint8_t expected_sz) {
-    TT_ASSERT(
-        sz == expected_sz,
-        "DPrint token size ({}) did not match expected ({}), potential data corruption in the DPrint buffer.",
-        sz,
-        expected_sz);
-}
-
-void DPrintParser::ResetStream(std::ostringstream* stream) {
-    stream->str("");
-    stream->clear();
-}
-
-bool DPrintParser::StreamEndsWithNewlineChar(const std::ostringstream* stream) {
-    const string stream_str = stream->str();
-    return !stream_str.empty() && stream_str.back() == '\n';
-}
-
-void DPrintParser::PrintTileSlice(const uint8_t* ptr) {
-    TileSliceHostDev<0> ts_copy{};  // Make a copy since ptr might not be properly aligned
-    std::memcpy(&ts_copy, ptr, sizeof(TileSliceHostDev<0>));
-    TileSliceHostDev<0>* ts = &ts_copy;
-    TT_ASSERT(
-        offsetof(TileSliceHostDev<0>, data) % sizeof(uint32_t) == 0,
-        "TileSliceHostDev<0> data field is not properly aligned");
-    const uint8_t* data = ptr + offsetof(TileSliceHostDev<0>, data);
-
-    // Read any error codes and handle accordingly
-    tt::CBIndex cb = static_cast<tt::CBIndex>(ts->cb_id);
-    switch (ts->return_code) {
-        case DPrintOK: break;  // Continue to print the tile slice
-        case DPrintErrorBadPointer: {
-            uint32_t cb_ptr_val = ts->cb_ptr;
-            uint8_t count = ts->data_count;
-            intermediate_stream_ << fmt::format(
-                "Tried printing {}: BAD TILE POINTER (ptr={}, count={})\n",
-                enchantum::scoped::to_string(cb),
-                cb_ptr_val,
-                count);
-            return;
-        }
-        case DPrintErrorUnsupportedFormat: {
-            tt::DataFormat data_format = static_cast<tt::DataFormat>(ts->data_format);
-            intermediate_stream_ << fmt::format(
-                "Tried printing {}: Unsupported data format ({})\n",
-                enchantum::scoped::to_string(cb),
-                data_format);
-            return;
-        }
-        case DPrintErrorMath:
-            intermediate_stream_ << "Warning: MATH core does not support TileSlice printing, omitting print...\n";
-            return;
-        case DPrintErrorEthernet:
-            intermediate_stream_ << "Warning: Ethernet core does not support TileSlice printing, omitting print...\n";
-            return;
-        default:
-            intermediate_stream_ << fmt::format(
-                "Warning: TileSlice printing failed with unknown return code {}, omitting print...\n", ts->return_code);
-            return;
-    }
-
-    // No error codes, print the TileSlice
-    uint32_t i = 0;
-    bool count_exceeded = false;
-    for (int h = ts->slice_range.h0; h < ts->slice_range.h1; h += ts->slice_range.hs) {
-        for (int w = ts->slice_range.w0; w < ts->slice_range.w1; w += ts->slice_range.ws) {
-            // If the number of data specified by the SliceRange exceeds the number that was
-            // saved in the print buffer (set by the MAX_COUNT template parameter in the
-            // TileSlice), then break early.
-            if (i >= ts->data_count) {
-                count_exceeded = true;
-                break;
-            }
-            tt::DataFormat data_format = static_cast<tt::DataFormat>(ts->data_format);
-            switch (data_format) {
-                case tt::DataFormat::Float16_b: {
-                    const uint16_t* float16_b_ptr = reinterpret_cast<const uint16_t*>(data);
-                    intermediate_stream_ << bfloat16_to_float(float16_b_ptr[i]);
-                    break;
-                }
-                case tt::DataFormat::Float32: {
-                    const float* float32_ptr = reinterpret_cast<const float*>(data);
-                    intermediate_stream_ << float32_ptr[i];
-                    break;
-                }
-                case tt::DataFormat::Bfp4_b:
-                case tt::DataFormat::Bfp8_b: {
-                    // Saved the exponent and data together
-                    const uint16_t* data_ptr = reinterpret_cast<const uint16_t*>(data);
-                    uint8_t val = (data_ptr[i] >> 8) & 0xFF;
-                    uint8_t exponent = data_ptr[i] & 0xFF;
-                    uint32_t bit_val = convert_bfp_to_u32(data_format, val, exponent, false);
-                    intermediate_stream_ << *reinterpret_cast<float*>(&bit_val);
-                    break;
-                }
-                case tt::DataFormat::Int8: {
-                    const int8_t* data_ptr = reinterpret_cast<const int8_t*>(data);
-                    intermediate_stream_ << (int)data_ptr[i];
-                    break;
-                }
-                case tt::DataFormat::UInt8: {
-                    const uint8_t* data_ptr = reinterpret_cast<const uint8_t*>(data);
-                    intermediate_stream_ << (unsigned int)data_ptr[i];
-                    break;
-                }
-                case tt::DataFormat::UInt16: {
-                    const uint16_t* data_ptr = reinterpret_cast<const uint16_t*>(data);
-                    intermediate_stream_ << (unsigned int)data_ptr[i];
-                    break;
-                }
-                case tt::DataFormat::Int32: {
-                    const int32_t* data_ptr = reinterpret_cast<const int32_t*>(data);
-                    intermediate_stream_ << (int)data_ptr[i];
-                    break;
-                }
-                case tt::DataFormat::UInt32: {
-                    const uint32_t* data_ptr = reinterpret_cast<const uint32_t*>(data);
-                    intermediate_stream_ << (unsigned int)data_ptr[i];
-                    break;
-                }
-                default: break;
-            }
-            if (w + ts->slice_range.ws < ts->slice_range.w1) {
-                intermediate_stream_ << " ";
-            }
-            i++;
-        }
-
-        // Break outer loop as well if MAX COUNT exceeded, also print a message to let the user
-        // know that the slice has been truncated.
-        if (count_exceeded) {
-            intermediate_stream_ << "<TileSlice data truncated due to exceeding max count ("
-                                 << to_string(ts->data_count) << ")>\n";
-            break;
-        }
-
-        if (ts->endl_rows) {
-            intermediate_stream_ << "\n";
-        }
-    }
 }
 
 // Create a float from a given bit pattern, given the number of bits for the exponent and mantissa.
@@ -207,284 +60,91 @@ inline float make_float(uint8_t exp_bit_count, uint8_t mantissa_bit_count, uint3
     return result;
 }
 
-float DPrintParser::make_float(uint8_t exp_bit_count, uint8_t mantissa_bit_count, uint32_t data) {
-    return ::tt::tt_metal::make_float(exp_bit_count, mantissa_bit_count, data);
-}
-
-// Prints a given datum in the array, given the data_format
-void DPrintParser::PrintTensixRegisterData(int setwidth, uint32_t datum, uint16_t data_format) {
-    switch (data_format) {
-        case static_cast<std::uint8_t>(tt::DataFormat::Float16):
-        case static_cast<std::uint8_t>(tt::DataFormat::Bfp8):
-        case static_cast<std::uint8_t>(tt::DataFormat::Bfp4):
-        case static_cast<std::uint8_t>(tt::DataFormat::Bfp2):
-        case static_cast<std::uint8_t>(tt::DataFormat::Lf8):
-            intermediate_stream_ << setw(setwidth) << make_float(5, 10, datum & 0xffff) << " ";
-            intermediate_stream_ << setw(setwidth) << make_float(5, 10, (datum >> 16) & 0xffff) << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::Bfp8_b):
-        case static_cast<std::uint8_t>(tt::DataFormat::Bfp4_b):
-        case static_cast<std::uint8_t>(tt::DataFormat::Bfp2_b):
-        case static_cast<std::uint8_t>(tt::DataFormat::Float16_b):
-            intermediate_stream_ << setw(setwidth) << make_float(8, 7, datum & 0xffff) << " ";
-            intermediate_stream_ << setw(setwidth) << make_float(8, 7, (datum >> 16) & 0xffff) << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::Tf32):
-            intermediate_stream_ << setw(setwidth) << make_float(8, 10, datum) << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::Float32): {
-            float value;
-            memcpy(&value, &datum, sizeof(float));
-            intermediate_stream_ << setw(setwidth) << value << " ";
-        } break;
-        case static_cast<std::uint8_t>(tt::DataFormat::UInt32):
-            intermediate_stream_ << setw(setwidth) << datum << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::UInt16):
-            intermediate_stream_ << setw(setwidth) << (datum & 0xffff) << " ";
-            intermediate_stream_ << setw(setwidth) << (datum >> 16) << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::Int32):
-            intermediate_stream_ << setw(setwidth) << static_cast<int32_t>(datum) << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::Int8):
-            intermediate_stream_ << setw(setwidth) << static_cast<int>(static_cast<int8_t>(datum & 0xff)) << " ";
-            intermediate_stream_ << setw(setwidth) << static_cast<int>(static_cast<int8_t>((datum >> 8) & 0xff)) << " ";
-            intermediate_stream_ << setw(setwidth) << static_cast<int>(static_cast<int8_t>((datum >> 16) & 0xff)) << " ";
-            intermediate_stream_ << setw(setwidth) << static_cast<int>(static_cast<int8_t>((datum >> 24) & 0xff)) << " ";
-            break;
-        case static_cast<std::uint8_t>(tt::DataFormat::UInt8):
-            intermediate_stream_ << setw(setwidth) << static_cast<unsigned int>(datum & 0xff) << " ";
-            intermediate_stream_ << setw(setwidth) << static_cast<unsigned int>((datum >> 8) & 0xff) << " ";
-            intermediate_stream_ << setw(setwidth) << static_cast<unsigned int>((datum >> 16) & 0xff) << " ";
-            intermediate_stream_ << setw(setwidth) << static_cast<unsigned int>((datum >> 24) & 0xff) << " ";
-            break;
-        default: intermediate_stream_ << "Unknown data format " << data_format << " "; break;
-    }
-}
-
-// Prints a typed uint32 array given the number of elements including the type.
-// If force_element_type is set to a valid type, it is assumed that the type is not included in the
-// data array, and the type is forced to be the given type.
-void DPrintParser::PrintTypedUint32Array(
-    int setwidth, uint32_t raw_element_count, const uint32_t* data, TypedU32_ARRAY_Format force_array_type) {
-    uint16_t array_type = data[raw_element_count - 1] >> 16;
-    uint16_t array_subtype = data[raw_element_count - 1] & 0xffff;
-
-    raw_element_count = (force_array_type == TypedU32_ARRAY_Format_INVALID) ? raw_element_count : raw_element_count + 1;
-
-    for (uint32_t i = 0; i < raw_element_count - 1; i++) {
-        switch (array_type) {
-            case TypedU32_ARRAY_Format_Raw: intermediate_stream_ << std::hex << "0x" << data[i] << " "; break;
-            case TypedU32_ARRAY_Format_Tensix_Config_Register_Data_Format_Type:
-                PrintTensixRegisterData(setwidth, data[i], array_subtype);
-                break;
-            default: intermediate_stream_ << "Unknown type " << array_type; break;
-        }
-    }
-}
-
-// Helper to collect a completed line with prefix
-std::string DPrintParser::get_completed_line() {
-    std::string line;
-    if (!line_prefix_.empty()) {
-        line += line_prefix_;
-    }
-    if (!intermediate_stream_.str().empty()) {
-        line += intermediate_stream_.str();
-    }
-    ResetStream(&intermediate_stream_);
-    return line;
-}
-
-DPrintParser::ParseResult DPrintParser::parse(const uint8_t* data, size_t len) {
-    ParseResult result;
-    result.bytes_consumed = 0;
-
-    // Parse the input codes
-    size_t pos = 0;
-    while (pos < len) {
-        DPrintTypeID code = static_cast<DPrintTypeID>(data[pos++]);
-        TT_ASSERT(pos <= len);
-        uint8_t sz = data[pos++];
-        TT_ASSERT(pos <= len);
-        const uint8_t* ptr = data + pos;
-
-        // Possible to break before pos == len due to waiting on another core's raise.
-        bool break_due_to_wait = false;
-
-        // we are sharing the same output file between debug print threads for multiple cores
-        switch (code) {
-            case DPrintCSTR:  // const char*
-            {
-                // null terminating char was included in size and should be present in the buffer
-                const char* cptr = reinterpret_cast<const char*>(ptr);
-                const size_t cptr_len = strnlen(cptr, len - 2);
-                if (cptr_len == len - 2) {
-                    intermediate_stream_ << "STRING BUFFER OVERFLOW DETECTED\n";
-                    result.completed_lines.push_back(get_completed_line());
-                } else {
-                    // if we come across a newline char, we should transfer the data up to the newline to the output
-                    // stream and flush it
-                    const char* newline_pos = strchr(cptr, '\n');
-                    bool contains_newline = newline_pos != nullptr;
-                    while (contains_newline) {
-                        const char* pos_after_newline = newline_pos + 1;
-                        const uint32_t substr_len = pos_after_newline - cptr;
-
-                        // strchr returns nullptr if it encounters a null terminator,
-                        // so we can guarantee that this is valid data since it was
-                        // already checked. We don't need to append a '\0' because
-                        // the stream operator only takes upto '\0' when passed
-                        // a char* (wrt the previous impl)
-                        const std::string_view substr_upto_newline(cptr, substr_len);
-
-                        intermediate_stream_ << substr_upto_newline;
-                        result.completed_lines.push_back(get_completed_line());
-                        cptr = pos_after_newline;
-                        newline_pos = strchr(cptr, '\n');
-                        contains_newline = newline_pos != nullptr;
-                    }
-                    intermediate_stream_ << cptr;
-                }
-                AssertSize(sz, cptr_len + 1);
-                break;
-            }
-            case DPrintTILESLICE: PrintTileSlice(ptr); break;
-
-            case DPrintENDL:
-                if (prev_type_ != DPrintTILESLICE || !StreamEndsWithNewlineChar(&intermediate_stream_)) {
-                    intermediate_stream_ << '\n';
-                }
-                result.completed_lines.push_back(get_completed_line());
-                AssertSize(sz, 1);
-                break;
-            case DPrintSETW: {
-                char val = ptr[0];
-                intermediate_stream_ << setw(val);
-                most_recent_setw_ = val;
-                AssertSize(sz, 1);
-                break;
-            }
-            case DPrintSETPRECISION:
-                intermediate_stream_ << std::setprecision(*ptr);
-                AssertSize(sz, 1);
-                break;
-            case DPrintFIXED:
-                intermediate_stream_ << std::fixed;
-                AssertSize(sz, 1);
-                break;
-            case DPrintDEFAULTFLOAT:
-                intermediate_stream_ << std::defaultfloat;
-                AssertSize(sz, 1);
-                break;
-            case DPrintHEX:
-                intermediate_stream_ << std::hex;
-                AssertSize(sz, 1);
-                break;
-            case DPrintOCT:
-                intermediate_stream_ << std::oct;
-                AssertSize(sz, 1);
-                break;
-            case DPrintDEC:
-                intermediate_stream_ << std::dec;
-                AssertSize(sz, 1);
-                break;
-            case DPrintUINT8: {
-                uint8_t value;
-                memcpy(&value, ptr, sizeof(uint8_t));
-                intermediate_stream_ << static_cast<uint32_t>(value);  // uint8_t is unsigned char; widen to print as number
-                AssertSize(sz, 1);
-            } break;
-            case DPrintUINT16: {
-                uint16_t value;
-                memcpy(&value, ptr, sizeof(uint16_t));
-                intermediate_stream_ << value;
-                AssertSize(sz, 2);
-            } break;
-            case DPrintUINT32: {
-                uint32_t value;
-                memcpy(&value, ptr, sizeof(uint32_t));
-                intermediate_stream_ << value;
-                AssertSize(sz, 4);
-            } break;
-            case DPrintUINT64: {
-                uint64_t value;
-                memcpy(&value, ptr, sizeof(uint64_t));
-                intermediate_stream_ << value;
-                AssertSize(sz, 8);
-            } break;
-            case DPrintINT8: {
-                int8_t value;
-                memcpy(&value, ptr, sizeof(int8_t));
-                intermediate_stream_ << (int)value;  // Cast to int to ensure it prints as a number, not a char
-                AssertSize(sz, 1);
-            } break;
-            case DPrintINT16: {
-                int16_t value;
-                memcpy(&value, ptr, sizeof(int16_t));
-                intermediate_stream_ << value;
-                AssertSize(sz, 2);
-            } break;
-            case DPrintINT32: {
-                int32_t value;
-                memcpy(&value, ptr, sizeof(int32_t));
-                intermediate_stream_ << value;
-                AssertSize(sz, 4);
-            } break;
-            case DPrintINT64: {
-                int64_t value;
-                memcpy(&value, ptr, sizeof(int64_t));
-                intermediate_stream_ << value;
-                AssertSize(sz, 8);
-            } break;
-            case DPrintFLOAT32: {
-                float value;
-                memcpy(&value, ptr, sizeof(float));
-                intermediate_stream_ << value;
-                AssertSize(sz, 4);
-            } break;
-            case DPrintBFLOAT16: {
-                uint16_t rawValue;
-                memcpy(&rawValue, ptr, sizeof(uint16_t));
-                float value = bfloat16_to_float(rawValue);
-                intermediate_stream_ << value;
-                AssertSize(sz, 2);
-            } break;
-            case DPrintCHAR:
-                intermediate_stream_ << *reinterpret_cast<const char*>(ptr);
-                AssertSize(sz, 1);
-                break;
-            case DPrintU32_ARRAY:
-                PrintTypedUint32Array(
-                    most_recent_setw_, sz / 4, reinterpret_cast<const uint32_t*>(ptr), TypedU32_ARRAY_Format_Raw);
-                break;
-            case DPrintTYPED_U32_ARRAY:
-                PrintTypedUint32Array(most_recent_setw_, sz / 4, reinterpret_cast<const uint32_t*>(ptr));
-                break;
-            default: TT_THROW("Unexpected debug print type pos {:#x} len {:#x} code {}", pos, len, (uint32_t)code);
-        }
-
-        prev_type_ = code;
-
-        pos += sz;  // parse the payload size
-        TT_ASSERT(pos <= len);
-
-        // Break due to wait (we'll get the rest of the print buffer after the raise).
-        if (break_due_to_wait) {
-            break;
-        }
-    }
-
-    result.bytes_consumed = pos;
-    return result;
-}
-
-std::string DPrintParser::flush() { return get_completed_line(); }
-
 std::map<std::string, std::weak_ptr<DevicePrintParser>> DevicePrintParser::parser_cache;
 
-DevicePrintParser::DevicePrintParser(const std::string& elf_path) : elf_path(elf_path) {
+template <uint8_t PointerSize>
+class DevicePrintParserImpl : public DevicePrintParser {
+public:
+    using pointer_t = std::conditional_t<PointerSize == 4, uint32_t, uint64_t>;
+    using DevicePrintStringInfo = std::conditional_t<
+        PointerSize == 4,
+        device_print_detail::structures::DevicePrintStringInfo32,
+        device_print_detail::structures::DevicePrintStringInfo64>;
+
+    explicit DevicePrintParserImpl(const std::string& elf_path);
+
+    std::string_view format_message(
+        uint32_t info_id, std::span<const std::byte> payload_bytes, FormatMessageBuffer& buffer) override;
+
+    const std::string& get_elf_path() const override { return elf_path; }
+
+private:
+    struct EnumInfo {
+        std::string type_name;
+        std::vector<std::pair<int64_t, std::string>> enumerators;
+    };
+
+    struct FormatPlaceholderInfo {
+        uint32_t arg_id{};
+        char type_id{};
+        std::string_view format_spec;
+        std::string fmt_format;
+        // Enum-specific fields (only used when type_id == '/')
+        std::string_view enum_type_name;
+        char enum_base_type_id{};
+        bool enum_is_flag{};
+        bool enum_use_full_name{};
+        const EnumInfo* enum_info{};
+    };
+
+    struct ParsedStringInfo {
+        std::string format_string;
+        std::string file;
+        uint32_t line{};
+        std::vector<std::string> plain_text_parts;
+        std::vector<FormatPlaceholderInfo> placeholders;
+        std::vector<char> argument_types;
+        std::size_t arguments_size{};
+    };
+
+    ParsedStringInfo* get_string_info(uint32_t info_id);
+
+    std::size_t get_argument_size_from_type_id(char type_id) const;
+
+    void read_arguments_from_payload(
+        std::span<char> argument_types,
+        std::span<const std::byte> payload_bytes,
+        std::vector<ArgumentValue>& arguments) const;
+
+    ArgumentValue read_argument_from_payload(
+        char type_id, std::span<const std::byte> payload_bytes, std::size_t& offset) const;
+
+    static std::pair<std::vector<std::string>, std::vector<FormatPlaceholderInfo>> parse_format_string(
+        std::string_view format_str);
+
+    static std::optional<FormatPlaceholderInfo> parse_placeholder(std::string_view format_str, std::size_t& pos);
+
+    std::string_view format_message(
+        ParsedStringInfo& string_info, std::span<const std::byte> payload_bytes, FormatMessageBuffer& buffer);
+
+    const EnumInfo* get_enum_info(std::string_view type_name);
+    void load_enum_info_from_dwarf();
+
+    std::string elf_path;
+    ll_api::ElfFile elf_file;
+    std::span<std::byte> format_strings_info_bytes;
+    uint64_t format_strings_info_address{};
+    std::span<std::byte> format_strings_bytes;
+    uint64_t format_strings_address{};
+    DevicePrintStringInfo* string_info_ptr{};
+    size_t string_info_size{};
+    std::vector<ParsedStringInfo> parsed_string_info;
+    std::map<std::string, EnumInfo, std::less<>> enum_info_cache_;
+    bool enum_info_loaded_{};
+};
+
+template <uint8_t PointerSize>
+DevicePrintParserImpl<PointerSize>::DevicePrintParserImpl(const std::string& elf_path) : elf_path(elf_path) {
     try {
         elf_file.ReadImage(elf_path);
         format_strings_info_bytes =
@@ -501,10 +161,23 @@ DevicePrintParser::DevicePrintParser(const std::string& elf_path) : elf_path(elf
 
 struct DevicePrintParserDeleter {
     void operator()(DevicePrintParser* parser) const {
-        DevicePrintParser::parser_cache.erase(parser->elf_path);
+        DevicePrintParser::parser_cache.erase(parser->get_elf_path());
         delete parser;
     }
 };
+
+static uint8_t read_elf_pointer_size(const std::string& path) {
+    std::ifstream elf_stream(path, std::ios::binary);
+    uint8_t ei_class = 0;
+    if (elf_stream.seekg(4) && elf_stream.read(reinterpret_cast<char*>(&ei_class), 1)) {
+        switch (ei_class) {
+            case 1: return 4;  // 32-bit ELF
+            case 2: return 8;  // 64-bit ELF
+            default: TT_THROW("Unknown ELF class {} in file {}", ei_class, path);
+        }
+    }
+    TT_THROW("Failed to read ELF class from file {}", path);
+}
 
 std::shared_ptr<DevicePrintParser> DevicePrintParser::get_parser_for_elf(const std::string& elf_path) {
     auto cached_parser_it = parser_cache.find(elf_path);
@@ -513,12 +186,21 @@ std::shared_ptr<DevicePrintParser> DevicePrintParser::get_parser_for_elf(const s
             return cached_parser;
         }
     }
-    std::shared_ptr<DevicePrintParser> new_parser(new DevicePrintParser(elf_path), DevicePrintParserDeleter());
+    uint8_t ptr_size = read_elf_pointer_size(elf_path);
+    std::shared_ptr<DevicePrintParser> new_parser;
+    if (ptr_size == 8) {
+        new_parser =
+            std::shared_ptr<DevicePrintParser>(new DevicePrintParserImpl<8>(elf_path), DevicePrintParserDeleter());
+    } else {
+        new_parser =
+            std::shared_ptr<DevicePrintParser>(new DevicePrintParserImpl<4>(elf_path), DevicePrintParserDeleter());
+    }
     parser_cache[elf_path] = new_parser;
     return new_parser;
 }
 
-std::string_view DevicePrintParser::format_message(
+template <uint8_t PointerSize>
+std::string_view DevicePrintParserImpl<PointerSize>::format_message(
     uint32_t info_id, std::span<const std::byte> payload_bytes, FormatMessageBuffer& buffer) {
     auto* string_info = get_string_info(info_id);
     if (string_info == nullptr) {
@@ -527,18 +209,22 @@ std::string_view DevicePrintParser::format_message(
     return format_message(*string_info, payload_bytes, buffer);
 }
 
-DevicePrintParser::ParsedStringInfo* DevicePrintParser::get_string_info(uint32_t info_id) {
+template <uint8_t PointerSize>
+typename DevicePrintParserImpl<PointerSize>::ParsedStringInfo* DevicePrintParserImpl<PointerSize>::get_string_info(
+    uint32_t info_id) {
     if (info_id >= string_info_size) {
         return nullptr;
     }
     auto& parsed_info = parsed_string_info[info_id];
     if (parsed_info.format_string.empty()) {
         // This entry has not been parsed yet, so parse it now and cache the result.
-        const DevicePrintStringInfo& info = string_info_ptr[info_id];
-        if (info.format_string_ptr >= format_strings_address &&
-            info.format_string_ptr < format_strings_address + format_strings_bytes.size()) {
-            const char* format_string = reinterpret_cast<const char*>(
-                format_strings_bytes.data() + (info.format_string_ptr - format_strings_address));
+        uint64_t info_format_ptr = string_info_ptr[info_id].format_string_ptr;
+        uint64_t info_file = string_info_ptr[info_id].file;
+        uint64_t info_line = string_info_ptr[info_id].line;
+        if (info_format_ptr >= format_strings_address &&
+            info_format_ptr < format_strings_address + format_strings_bytes.size()) {
+            const char* format_string =
+                reinterpret_cast<const char*>(format_strings_bytes.data() + (info_format_ptr - format_strings_address));
             parsed_info.format_string = format_string;
             std::tie(parsed_info.plain_text_parts, parsed_info.placeholders) = parse_format_string(format_string);
             if (!parsed_info.placeholders.empty()) {
@@ -560,12 +246,12 @@ DevicePrintParser::ParsedStringInfo* DevicePrintParser::get_string_info(uint32_t
                 }
             }
         }
-        if (info.file >= format_strings_address && info.file < format_strings_address + format_strings_bytes.size()) {
+        if (info_file >= format_strings_address && info_file < format_strings_address + format_strings_bytes.size()) {
             const char* file =
-                reinterpret_cast<const char*>(format_strings_bytes.data() + (info.file - format_strings_address));
+                reinterpret_cast<const char*>(format_strings_bytes.data() + (info_file - format_strings_address));
             parsed_info.file = file;
         }
-        parsed_info.line = info.line;
+        parsed_info.line = static_cast<uint32_t>(info_line);
     }
     return &parsed_info;
 }
@@ -582,15 +268,19 @@ T read_value_from_payload(std::span<const std::byte> payload_bytes, std::size_t&
     return value;
 }
 
-std::size_t DevicePrintParser::get_argument_size_from_type_id(char type_id) {
+template <uint8_t PointerSize>
+std::size_t DevicePrintParserImpl<PointerSize>::get_argument_size_from_type_id(char type_id) const {
     static std::byte empty_bytes[32];
     std::size_t offset = 0;
     read_argument_from_payload(type_id, std::span<const std::byte>(empty_bytes), offset);
     return offset;
 }
 
-void DevicePrintParser::read_arguments_from_payload(
-    std::span<char> argument_types, std::span<const std::byte> payload_bytes, std::vector<ArgumentValue>& arguments) {
+template <uint8_t PointerSize>
+void DevicePrintParserImpl<PointerSize>::read_arguments_from_payload(
+    std::span<char> argument_types,
+    std::span<const std::byte> payload_bytes,
+    std::vector<ArgumentValue>& arguments) const {
     std::size_t payload_offset = 0;
 
     arguments.clear();
@@ -600,8 +290,9 @@ void DevicePrintParser::read_arguments_from_payload(
     }
 }
 
-std::pair<std::vector<std::string>, std::vector<DevicePrintParser::FormatPlaceholderInfo>>
-DevicePrintParser::parse_format_string(std::string_view format_str) {
+template <uint8_t PointerSize>
+std::pair<std::vector<std::string>, std::vector<typename DevicePrintParserImpl<PointerSize>::FormatPlaceholderInfo>>
+DevicePrintParserImpl<PointerSize>::parse_format_string(std::string_view format_str) {
     std::vector<std::string> plain_text_parts;
     std::vector<FormatPlaceholderInfo> placeholders;
     fmt::memory_buffer current_text;
@@ -637,8 +328,9 @@ DevicePrintParser::parse_format_string(std::string_view format_str) {
     return {std::move(plain_text_parts), std::move(placeholders)};
 }
 
-std::optional<DevicePrintParser::FormatPlaceholderInfo> DevicePrintParser::parse_placeholder(
-    std::string_view format_str, std::size_t& pos) {
+template <uint8_t PointerSize>
+std::optional<typename DevicePrintParserImpl<PointerSize>::FormatPlaceholderInfo>
+DevicePrintParserImpl<PointerSize>::parse_placeholder(std::string_view format_str, std::size_t& pos) {
     if (pos >= format_str.size() || format_str[pos] != '{') {
         return std::nullopt;
     }
@@ -764,7 +456,8 @@ std::optional<DevicePrintParser::FormatPlaceholderInfo> DevicePrintParser::parse
     return info;
 }
 
-std::string_view DevicePrintParser::format_message(
+template <uint8_t PointerSize>
+std::string_view DevicePrintParserImpl<PointerSize>::format_message(
     ParsedStringInfo& string_info, std::span<const std::byte> payload_bytes, FormatMessageBuffer& buffer) {
     // Iterate over format_str and replace {} with format of payload values.
     buffer.buffer.clear();
@@ -1170,7 +863,8 @@ std::string_view DevicePrintParser::format_message(
             }
             case 's':  // string pointer — resolve from .device_print_strings if possible, else hex
             {
-                uint32_t str_addr = std::get<uint32_t>(buffer.argument_values[placeholder.arg_id]);
+                auto& arg = buffer.argument_values[placeholder.arg_id];
+                uint64_t str_addr = std::get<pointer_t>(arg);
                 if (str_addr >= format_strings_address &&
                     str_addr < format_strings_address + format_strings_bytes.size()) {
                     const char* str_ptr = reinterpret_cast<const char*>(
@@ -1185,11 +879,12 @@ std::string_view DevicePrintParser::format_message(
                 break;
             }
             case 'p':  // generic pointer — print as hex address
-                fmt::format_to(
-                    std::back_inserter(buffer.buffer),
-                    "0x{:x}",
-                    std::get<uint32_t>(buffer.argument_values[placeholder.arg_id]));
+            {
+                auto& arg = buffer.argument_values[placeholder.arg_id];
+                uint64_t ptr_val = std::get<pointer_t>(arg);
+                fmt::format_to(std::back_inserter(buffer.buffer), "0x{:x}", ptr_val);
                 break;
+            }
             default: TT_THROW("Unsupported type_id in format placeholder (format_message): {}", placeholder.type_id);
         }
     }
@@ -1198,8 +893,9 @@ std::string_view DevicePrintParser::format_message(
     return std::string_view(buffer.buffer.data(), buffer.buffer.size());
 }
 
-DevicePrintParser::ArgumentValue DevicePrintParser::read_argument_from_payload(
-    char type_id, std::span<const std::byte> payload_bytes, std::size_t& offset) {
+template <uint8_t PointerSize>
+DevicePrintParser::ArgumentValue DevicePrintParserImpl<PointerSize>::read_argument_from_payload(
+    char type_id, std::span<const std::byte> payload_bytes, std::size_t& offset) const {
     switch (type_id) {
         case 'b':  // int8_t
             return read_value_from_payload<int8_t>(payload_bytes, offset);
@@ -1269,12 +965,14 @@ DevicePrintParser::ArgumentValue DevicePrintParser::read_argument_from_payload(
         }
         case 's':  // string pointer (resolved from ELF section if possible, else hex)
         case 'p':  // generic pointer
-            return read_value_from_payload<uint32_t>(payload_bytes, offset);
+            return read_value_from_payload<pointer_t>(payload_bytes, offset);
         default: TT_THROW("Unsupported type_id in format placeholder (read_argument_from_payload): {}", type_id);
     }
 }
 
-const DevicePrintParser::EnumInfo* DevicePrintParser::get_enum_info(std::string_view type_name) {
+template <uint8_t PointerSize>
+const typename DevicePrintParserImpl<PointerSize>::EnumInfo* DevicePrintParserImpl<PointerSize>::get_enum_info(
+    std::string_view type_name) {
     if (!enum_info_loaded_) {
         load_enum_info_from_dwarf();
         enum_info_loaded_ = true;
@@ -1286,7 +984,8 @@ const DevicePrintParser::EnumInfo* DevicePrintParser::get_enum_info(std::string_
     return nullptr;
 }
 
-void DevicePrintParser::load_enum_info_from_dwarf() {
+template <uint8_t PointerSize>
+void DevicePrintParserImpl<PointerSize>::load_enum_info_from_dwarf() {
     Dwarf_Debug dbg = nullptr;
     Dwarf_Error err = nullptr;
 
