@@ -182,7 +182,7 @@ models:
     bh_p300: 50
     bh_loudbox: 130
     bh_llmbox: 50
-    bh_quietbox_2: 235
+    bh_quietbox_2: 251
     bh_galaxy: 78
   unit:
     wh_llmbox: 175
@@ -202,9 +202,10 @@ models:
     wh_galaxy: 280
     wh_galaxy_perf: 150
   device_perf:
-    wh_n150: 10
-    bh_p150: 10
-    bh_p300: 10
+    wh_n150: 20
+    bh_p150: 20
+    bh_p300: 20
+    bh_quietbox_2: 80
 
   demo:
     wh_llmbox_perf: 200
