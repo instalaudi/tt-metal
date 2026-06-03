@@ -228,6 +228,7 @@ tt::tt_metal::ProgramDescriptor create_at_tile_layout(
     // Per-entry credit, each kept on the consumer's L1 (producer NOC-incs):
     //   data_avail  (sender L1, init=0):                untilize → sender, "entry ready".
     //   space_avail (untilize L1, init=writer_cb_size): sender → untilize, "slot freed".
+    constexpr uint32_t writer_cb_size = read_batch_size;  // 32 slots — one batch deep
     uint32_t next_sema_id = 0;
     auto add_sema = [&](const CoreRangeSet& crs, uint32_t init_val = 0) -> uint32_t {
         uint32_t id = next_sema_id++;
@@ -452,8 +453,7 @@ tt::tt_metal::ProgramDescriptor create_at_tile_layout(
     log_debug(
         tt::LogOp, "Fabric max packet size: {} bytes, L1 alignment: {} bytes", fabric_max_packet_size, l1_alignment);
 
-    // ==================== Compile-time args shared by sender writer (and used as a base
-    // for untilize kernels' own arg lists where overlap exists) ====================
+    // ==================== Compile-time args for the sender writer kernel ====================
     std::vector<uint32_t> compile_time_args = {
         // CB IDs (10)
         static_cast<uint32_t>(tt::CBIndex::c_0),  // cb_input_id (row-major path only)
@@ -1034,7 +1034,7 @@ tt::tt_metal::ProgramDescriptor create_at_row_major(
 
     // c_8: packet header CB for fabric sends (writer-only)
     if (operation_attributes.num_links > 0) {
-        constexpr uint32_t num_packet_headers = 2;  // unicast + metadata
+        constexpr uint32_t num_packet_headers = 2;
         auto packet_header_size_bytes = tt::tt_fabric::get_tt_fabric_packet_header_size_bytes();
         uint32_t packet_header_cb_size = num_packet_headers * packet_header_size_bytes;
 

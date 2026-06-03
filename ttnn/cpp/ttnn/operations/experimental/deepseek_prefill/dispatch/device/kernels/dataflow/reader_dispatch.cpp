@@ -137,22 +137,12 @@ void kernel_main() {
     constexpr uint32_t device_stride = 1;
 #endif
 
-#ifdef IS_TILE_LAYOUT
-    DPRINT_DISPATCH(
-        "Reader kernel: tokens=[{},{}] dispatch_core={}/{} num_idle_cores={}\n",
-        token_start_idx,
-        token_end_idx,
-        dispatch_core_idx,
-        num_dispatch_cores,
-        num_idle_cores);
-#else
     DPRINT_DISPATCH(
         "Reader kernel: tokens=[{},{}] dispatch_core={}/{}\n",
         token_start_idx,
         token_end_idx,
         dispatch_core_idx,
         num_dispatch_cores);
-#endif
 
     // Read offsets tensor into local scratch
     const auto offsets_addr_gen = TensorAccessor(offsets_args, offsets_tensor_address);
