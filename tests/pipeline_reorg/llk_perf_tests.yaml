@@ -182,16 +182,12 @@
     echo "Group ${GROUP}/${N_GROUPS} slices:"
     echo "$ASSIGNMENTS"
 
-    # Compile-producer once over every file this group touches (whole files,
-    # no --splits, so the cache covers items on either side of a slice cut).
-    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
-
-    pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
-      -m "perf" --timeout=60 \
-      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
-      "${MY_FILES[@]}"
-
-    # Consumer loop: one pytest invocation per slice, board reset before each.
+    # Per slice: compile only this slice's items (producer), reset the board,
+    # then measure (consumer). Slicing the producer keeps each item compiled
+    # exactly once across the run (like main's --splits/--group) instead of
+    # recompiling whole giant files in every group holding one of their slices
+    # — the over-compile that was timing the producer out before the consumer
+    # ever ran.
     while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
       [ -z "$FILE" ] && continue
       tname="${FILE%.py}"
@@ -204,6 +200,10 @@
         REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
       fi
 
+      pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
+        -m "perf" --timeout=60 \
+        $SPLIT_ARGS \
+        "$FILE"
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
@@ -212,12 +212,11 @@
         "$FILE"
     done <<< "$ASSIGNMENTS"
 
-    junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
-      pytest-report-blackhole-${GROUP}-*-run.xml \
+    junitparser merge pytest-report-blackhole-${GROUP}-*-run.xml \
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 120
+      timeout: 150
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 2/5
@@ -293,16 +292,12 @@
     echo "Group ${GROUP}/${N_GROUPS} slices:"
     echo "$ASSIGNMENTS"
 
-    # Compile-producer once over every file this group touches (whole files,
-    # no --splits, so the cache covers items on either side of a slice cut).
-    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
-
-    pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
-      -m "perf" --timeout=60 \
-      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
-      "${MY_FILES[@]}"
-
-    # Consumer loop: one pytest invocation per slice, board reset before each.
+    # Per slice: compile only this slice's items (producer), reset the board,
+    # then measure (consumer). Slicing the producer keeps each item compiled
+    # exactly once across the run (like main's --splits/--group) instead of
+    # recompiling whole giant files in every group holding one of their slices
+    # — the over-compile that was timing the producer out before the consumer
+    # ever ran.
     while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
       [ -z "$FILE" ] && continue
       tname="${FILE%.py}"
@@ -315,6 +310,10 @@
         REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
       fi
 
+      pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
+        -m "perf" --timeout=60 \
+        $SPLIT_ARGS \
+        "$FILE"
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
@@ -323,12 +322,11 @@
         "$FILE"
     done <<< "$ASSIGNMENTS"
 
-    junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
-      pytest-report-blackhole-${GROUP}-*-run.xml \
+    junitparser merge pytest-report-blackhole-${GROUP}-*-run.xml \
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 120
+      timeout: 150
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 3/5
@@ -404,16 +402,12 @@
     echo "Group ${GROUP}/${N_GROUPS} slices:"
     echo "$ASSIGNMENTS"
 
-    # Compile-producer once over every file this group touches (whole files,
-    # no --splits, so the cache covers items on either side of a slice cut).
-    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
-
-    pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
-      -m "perf" --timeout=60 \
-      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
-      "${MY_FILES[@]}"
-
-    # Consumer loop: one pytest invocation per slice, board reset before each.
+    # Per slice: compile only this slice's items (producer), reset the board,
+    # then measure (consumer). Slicing the producer keeps each item compiled
+    # exactly once across the run (like main's --splits/--group) instead of
+    # recompiling whole giant files in every group holding one of their slices
+    # — the over-compile that was timing the producer out before the consumer
+    # ever ran.
     while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
       [ -z "$FILE" ] && continue
       tname="${FILE%.py}"
@@ -426,6 +420,10 @@
         REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
       fi
 
+      pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
+        -m "perf" --timeout=60 \
+        $SPLIT_ARGS \
+        "$FILE"
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
@@ -434,12 +432,11 @@
         "$FILE"
     done <<< "$ASSIGNMENTS"
 
-    junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
-      pytest-report-blackhole-${GROUP}-*-run.xml \
+    junitparser merge pytest-report-blackhole-${GROUP}-*-run.xml \
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 120
+      timeout: 150
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 4/5
@@ -515,16 +512,12 @@
     echo "Group ${GROUP}/${N_GROUPS} slices:"
     echo "$ASSIGNMENTS"
 
-    # Compile-producer once over every file this group touches (whole files,
-    # no --splits, so the cache covers items on either side of a slice cut).
-    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
-
-    pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
-      -m "perf" --timeout=60 \
-      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
-      "${MY_FILES[@]}"
-
-    # Consumer loop: one pytest invocation per slice, board reset before each.
+    # Per slice: compile only this slice's items (producer), reset the board,
+    # then measure (consumer). Slicing the producer keeps each item compiled
+    # exactly once across the run (like main's --splits/--group) instead of
+    # recompiling whole giant files in every group holding one of their slices
+    # — the over-compile that was timing the producer out before the consumer
+    # ever ran.
     while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
       [ -z "$FILE" ] && continue
       tname="${FILE%.py}"
@@ -537,6 +530,10 @@
         REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
       fi
 
+      pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
+        -m "perf" --timeout=60 \
+        $SPLIT_ARGS \
+        "$FILE"
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
@@ -545,12 +542,11 @@
         "$FILE"
     done <<< "$ASSIGNMENTS"
 
-    junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
-      pytest-report-blackhole-${GROUP}-*-run.xml \
+    junitparser merge pytest-report-blackhole-${GROUP}-*-run.xml \
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 120
+      timeout: 150
   owner_id: U07J3K6KS1K
 
 - name: llk_perf_blackhole group 5/5
@@ -626,16 +622,12 @@
     echo "Group ${GROUP}/${N_GROUPS} slices:"
     echo "$ASSIGNMENTS"
 
-    # Compile-producer once over every file this group touches (whole files,
-    # no --splits, so the cache covers items on either side of a slice cut).
-    mapfile -t MY_FILES < <(echo "$ASSIGNMENTS" | cut -d: -f1 | sort -u)
-
-    pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
-      -m "perf" --timeout=60 \
-      --junitxml="pytest-report-blackhole-${GROUP}-compile.xml" \
-      "${MY_FILES[@]}"
-
-    # Consumer loop: one pytest invocation per slice, board reset before each.
+    # Per slice: compile only this slice's items (producer), reset the board,
+    # then measure (consumer). Slicing the producer keeps each item compiled
+    # exactly once across the run (like main's --splits/--group) instead of
+    # recompiling whole giant files in every group holding one of their slices
+    # — the over-compile that was timing the producer out before the consumer
+    # ever ran.
     while IFS=":" read -r FILE GIDX TOTAL ITEMS; do
       [ -z "$FILE" ] && continue
       tname="${FILE%.py}"
@@ -648,6 +640,10 @@
         REPORT_NAME="${tname}-s${GIDX}of${TOTAL}-run"
       fi
 
+      pytest $PYTEST_COMPILE_EXTRA --speed-of-light --compile-producer -n 10 \
+        -m "perf" --timeout=60 \
+        $SPLIT_ARGS \
+        "$FILE"
       tt-smi -r 0
       pytest $PYTEST_RUN_EXTRA --speed-of-light --compile-consumer -n 15 \
         -m "perf" --timeout=60 \
@@ -656,10 +652,9 @@
         "$FILE"
     done <<< "$ASSIGNMENTS"
 
-    junitparser merge pytest-report-blackhole-${GROUP}-compile.xml \
-      pytest-report-blackhole-${GROUP}-*-run.xml \
+    junitparser merge pytest-report-blackhole-${GROUP}-*-run.xml \
       pytest-report-blackhole-${GROUP}.xml
   skus:
     bh_p150b_civ2:
-      timeout: 120
+      timeout: 150
   owner_id: U07J3K6KS1K
