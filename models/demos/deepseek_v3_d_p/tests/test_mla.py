@@ -681,13 +681,20 @@ def test_mla_chunked_prefill_rotated_aligned(
             ),
         )
 
-        rope_tensors = rope_setup.get_rope_tensors(chunk_size, start_pos=chunk_start)
+        # Indexed rotated path: build the whole-cache cos/sin once (reused every chunk); the op
+        # offsets into it from kv_actual_isl. Chunk-aligned kv_actual_isl makes the per-chip offset
+        # degenerate to the natural chunked layout, so the natural-order input chunk lines up with
+        # its rope values.
+        if c == 0:
+            indexed_rope = rope_setup.get_rope_tensors_indexed(
+                cache_seq_len_global=seq_len, chunk_size_global=chunk_size
+            )
 
         # Rotated path: pass kv_actual_isl = chunk_start (chunk-aligned, rotation
         # degenerates to the chunked-natural per-chip offset).
         tt_chunk_out = mla_tt.forward(
             hidden_states=tt_chunk_h,
-            rope_tensors=rope_tensors,
+            rope_tensors=indexed_rope,
             kvpe_cache=tt_kvpe_cache,
             kv_actual_isl=chunk_start,
             num_cache_layers=1,
@@ -820,7 +827,9 @@ def test_mla_chunked_prefill_rotated_partial(request, mesh_device, q_chunk_size,
     kv_actuals = []
     prefix = 0
     for v in valid_per_iter:
-        assert v % tile == 0 and 0 < v <= chunk_size_global, f"valid count {v} must be tile-aligned and <= {chunk_size_global}"
+        assert (
+            v % tile == 0 and 0 < v <= chunk_size_global
+        ), f"valid count {v} must be tile-aligned and <= {chunk_size_global}"
         assert prefix % tile == 0, f"kv_actual {prefix} must be tile-aligned"
         kv_actuals.append(prefix)
         prefix += v
@@ -828,7 +837,9 @@ def test_mla_chunked_prefill_rotated_partial(request, mesh_device, q_chunk_size,
     # Cache must hold the highest (kv_actual + chunk_size_global) window; round up
     # to slab granularity. At least 2 slabs (the documented MLA rotation scope).
     needed = max(ka + chunk_size_global for ka in kv_actuals)
-    seq_len_cache = max(chunk_size_global * 2, ((needed + chunk_size_global - 1) // chunk_size_global) * chunk_size_global)
+    seq_len_cache = max(
+        chunk_size_global * 2, ((needed + chunk_size_global - 1) // chunk_size_global) * chunk_size_global
+    )
     config.max_seq_len = seq_len_cache
 
     logger.info(
@@ -905,6 +916,16 @@ def test_mla_chunked_prefill_rotated_partial(request, mesh_device, q_chunk_size,
             ),
         )
 
+    # Indexed rotated path: build the whole-cache cos/sin ONCE (block-cyclic-reordered keyed by the
+    # per-chip chunk, then SP-sharded). MLA.forward's _apply_rope feeds these to
+    # ttnn.experimental.deepseek_prefill.rotary_embedding_indexed, which derives each chunk's
+    # per-chip shard offset on-device from kv_actual_global -- so the same tensors are reused for
+    # every iteration and only kv_actual_isl changes.
+    indexed_rope = rope_setup.get_rope_tensors_indexed(
+        cache_seq_len_global=seq_len_cache, chunk_size_global=chunk_size_global
+    )
+    mesh_device.enable_program_cache()
+
     # Accumulated natural-order output across all iterations, filled per iter by
     # un-rotating each chunk's valid rows back to their global positions.
     full_out_natural = torch.zeros(1, 1, valid_total, config.hidden_size, dtype=torch.bfloat16)
@@ -926,12 +947,10 @@ def test_mla_chunked_prefill_rotated_partial(request, mesh_device, q_chunk_size,
         iter_h = chunk_in.unsqueeze(0).unsqueeze(0)  # [1, 1, chunk_size_global, hidden]
 
         tt_iter_h = _to_tt_hidden(iter_h)
-        # Rotated rope is identity at kv_actual==0, so it is used uniformly.
-        iter_rope = rope_setup.get_rope_tensors_rotated(chunk_size_global=chunk_size_global, kv_actual_isl=kv_actual)
 
         tt_iter_out = mla_tt.forward(
             hidden_states=tt_iter_h,
-            rope_tensors=iter_rope,
+            rope_tensors=indexed_rope,
             kvpe_cache=tt_kvpe_cache,
             kv_actual_isl=kv_actual,
             num_cache_layers=1,

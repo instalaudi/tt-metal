@@ -570,6 +570,30 @@ class ttMLA:
         else:
             cache_batch_idx = cache_user_id * num_cache_layers + cache_layer_idx
 
+        # RoPE application. The rotated chunked-prefill path (kv_actual_isl set) uses the indexed op:
+        # rope_tensors carry the *whole-cache*, block-cyclic-sharded cos/sin (built once via
+        # RotarySetup.get_rope_tensors_indexed), and the op derives this chunk's per-chip shard
+        # offset on-device from kv_actual_global -- the same update_idxt math the KV-cache writer
+        # below uses, so the rotation and the cache write stay consistent. All other paths
+        # (single-shot, non-rotated chunked) use natural-order rope_tensors + rotary_embedding_llama.
+        def _apply_rope(t):
+            if kv_actual_isl is not None:
+                return ttnn.experimental.deepseek_prefill.rotary_embedding_indexed(
+                    t,
+                    rope_tensors["cos_matrix"],
+                    rope_tensors["sin_matrix"],
+                    rope_tensors["trans_matrix"],
+                    kv_actual_global=kv_actual_isl,
+                    cluster_axis=self.sp_axis,
+                )
+            return ttnn.experimental.rotary_embedding_llama(
+                t,
+                rope_tensors["cos_matrix"],
+                rope_tensors["sin_matrix"],
+                rope_tensors["trans_matrix"],
+                is_decode_mode=False,
+            )
+
         # q_projection
         tt_q = ttnn.linear(
             hidden_states,
@@ -641,13 +665,7 @@ class ttMLA:
             **self._get_mm_kwargs("wkv_b1", seq_len_local),
         )
 
-        tt_q_rope = ttnn.experimental.rotary_embedding_llama(
-            tt_q_rope,
-            rope_tensors["cos_matrix"],
-            rope_tensors["sin_matrix"],
-            rope_tensors["trans_matrix"],
-            is_decode_mode=False,
-        )
+        tt_q_rope = _apply_rope(tt_q_rope)
 
         # TODO: concat rope and nope, workaround remove with ttnn.narrow or fusion
         tt_q = ttnn.concat([tt_q_nope, tt_q_rope], dim=-1)
@@ -693,13 +711,7 @@ class ttMLA:
             compute_kernel_config=self.default_compute_kernel_config,
         )
 
-        tt_kv_rope = ttnn.experimental.rotary_embedding_llama(
-            tt_kv_rope,
-            rope_tensors["cos_matrix"],
-            rope_tensors["sin_matrix"],
-            rope_tensors["trans_matrix"],
-            is_decode_mode=False,
-        )
+        tt_kv_rope = _apply_rope(tt_kv_rope)
 
         # TODO: concat rope and nope, workaround remove with ttnn.narrow or fusion
         tt_kvpe = ttnn.concat([tt_kv_nope, tt_kv_rope], dim=-1)
