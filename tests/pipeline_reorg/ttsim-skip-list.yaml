@@ -45,6 +45,12 @@ wormhole_b0:
   # https://github.com/tenstorrent/tt-metal/issues/41286
   - tests/ttnn/unit_tests/operations/data_movement/test_concat.py::test_tiled_concat
 
+  # `UnimplementedFunctionality: tensix_sfpshft2 instr_mod1=4`
+  # https://github.com/tenstorrent/tt-metal/issues/45940
+  - tests/ttnn/unit_tests/operations/reduce/test_reduction_min.py::test_min
+  - tests/ttnn/unit_tests/operations/reduce/test_max.py::test_max
+  - tests/ttnn/unit_tests/operations/fused/test_softmax_program_cache.py::test_softmax_cache_miss_different_input_dtypes
+
 blackhole:
   # Job-level timeouts
   - tests/ttnn/unit_tests/operations/conv/test_conv2d.py
@@ -137,3 +143,8 @@ blackhole:
   - tests/ttnn/unit_tests/operations/reduce/test_reduction.py
   - tests/ttnn/unit_tests/operations/reduce/test_reduction_program_cache.py
   - tests/ttnn/unit_tests/operations/reduce/test_sum.py
+
+  # `UnimplementedFunctionality: tensix_sfpshft2 instr_mod1=4`
+  # https://github.com/tenstorrent/tt-metal/issues/45940
+  - tests/ttnn/unit_tests/operations/reduce/test_reduction_min.py::test_min
+  - tests/ttnn/unit_tests/operations/reduce/test_max.py::test_max
