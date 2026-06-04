@@ -24,7 +24,6 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout code
-        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -75,7 +74,6 @@ jobs:
   check-spdx-licenses:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Check SPDX licenses
@@ -86,7 +84,6 @@ jobs:
   check-metal-kernel-count:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Check kernel count in base metal is less than maximum
@@ -94,7 +91,6 @@ jobs:
   check-doc:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Install ASPELL
@@ -109,7 +105,6 @@ jobs:
     if: false  # ${{ github.ref_name == 'main' || needs.find-changed-files.outputs.docs-changed == 'true' }}
     steps:
       - name: Checkout repo
-        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -123,7 +118,6 @@ jobs:
   check-forbidden-imports:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Check ttnn is not used in tt_metal tests
@@ -135,7 +129,6 @@ jobs:
   check-interleaved-addr-gen-usage:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -207,7 +200,6 @@ jobs:
   check-sweeps-workflow:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - uses: actions/setup-python@v5.0.0
@@ -220,7 +212,6 @@ jobs:
   codeowners-validator:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - uses: mszostok/codeowners-validator@7f3f5e28c6d7b8dfae5731e54ce2272ca384592f # v0.7.4
@@ -230,7 +221,6 @@ jobs:
   check-symlinks-valid:
     runs-on: ubuntu-latest
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Check for broken symlinks

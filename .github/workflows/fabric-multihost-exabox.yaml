@@ -36,7 +36,6 @@ jobs:
       labels: exabox-multihost
     steps:
       - name: Checkout repository
-        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
 
@@ -97,7 +96,6 @@ jobs:
       PIP_CACHE_DIR: /home/user/.cache/pip
     steps:
       - name: Checkout repository
-        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
 
@@ -174,7 +172,6 @@ jobs:
       TT_METAL_CACHE: /home/user/.cache
     steps:
       - name: Checkout repository
-        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
 
@@ -283,7 +280,6 @@ jobs:
       labels: exabox-multihost
     steps:
       - name: Checkout repository
-        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
 

@@ -42,7 +42,6 @@ jobs:
       other-logs-index-path: ${{ steps.fetch.outputs.other-logs-index-path }}
       last-success-timestamps-path: ${{ steps.fetch.outputs.last-success-timestamps-path }}
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -165,7 +164,6 @@ jobs:
       has_failed_workflows: ${{ steps.set-outputs.outputs.has_failed_workflows }}
       has_regressions: ${{ steps.set-outputs.outputs.has_regressions }}
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -291,7 +289,6 @@ jobs:
       slack_ts_map: ${{ steps.slack-report.outputs.slack_ts_map }}
       slack_notification_status: ${{ steps.slack-status.outputs.status }}
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -337,7 +334,6 @@ jobs:
       actions: write
       contents: read
     steps:
-      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
