@@ -36,6 +36,7 @@ jobs:
       TESTS_YAML_PATH: ./tests/pipeline_reorg/llk_e2e_tests.yaml
     steps:
       - name: Checkout the repository
+        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -75,6 +76,7 @@ jobs:
       options: "--rm --device /dev/tenstorrent --ulimit nofile=4096:4096"
     steps:
       - name: Checkout code
+        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Install SFPI
@@ -150,6 +152,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
+        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - name: Download all coverage artifacts

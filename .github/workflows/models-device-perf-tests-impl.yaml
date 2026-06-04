@@ -34,6 +34,7 @@ jobs:
       TESTS_YAML_PATH: ./tests/pipeline_reorg/models_device_perf_tests.yaml
     steps:
       - name: Checkout the repository
+        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -123,6 +124,7 @@ jobs:
         working-directory: /work # https://github.com/actions/runner/issues/878
     steps:
       - name: 🧬 Checkout Repository
+        timeout-minutes: 15
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
         with:
@@ -243,6 +245,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      timeout-minutes: 15
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         timeout-minutes: 15
       - id: ai-run-summary
